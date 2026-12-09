@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+from html import unescape
 from .models import Lead,text,date_iso,url_clean
 from urllib.parse import urlsplit
 import re, asyncio, xml.etree.ElementTree as ET
@@ -13,11 +15,36 @@ FEEDS={
  'Himalayas':('https://himalayas.app/jobs/api',2),
 }
 HN='https://hn.algolia.com/api/v1'
+MIXED_COMPENSATION = re.compile(
+    r'\b(?:OTE|CTC|on.target earnings|cost to company|commission|bonus|equity|variable pay|stock options)\b',
+    re.I,
+)
 
 def amount(row,low,high,currency='',period=''):
-    a,b=row.get(low),row.get(high)
-    if not a and not b:return ''
-    return ' '.join(str(x) for x in [currency,a or '',('– '+str(b)) if b and b!=a else '',period] if x)
+    minimum, maximum = row.get(low), row.get(high)
+    if not minimum and not maximum:
+        return ''
+    prefix = 'up to' if not minimum else 'from' if not maximum else ''
+    values = str(minimum or maximum)
+    if minimum and maximum and minimum != maximum:
+        values += f' – {maximum}'
+    return ' '.join(str(part) for part in (prefix, currency, values, period) if part)
+
+
+def feed_date(value):
+    if isinstance(value, str) and re.fullmatch(r'\d{10}|\d{13}', value):
+        value = int(value)
+    return date_iso(value)
+
+
+def expired(value):
+    if not value:
+        return False
+    now = datetime.now(timezone.utc)
+    if isinstance(value, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+        return value < now.date().isoformat()
+    deadline = feed_date(value)
+    return bool(deadline) and datetime.fromisoformat(deadline) <= now
 
 def parse_feed(name,data):
     if name=='We Work Remotely':
@@ -32,15 +59,33 @@ def parse_feed(name,data):
         if not isinstance(r,dict):continue
         if name=='Jobicy':
             j=Lead(text(r.get('jobTitle')),url_clean(r.get('url')),name,text(r.get('companyName')),text(r.get('jobDescription') or r.get('jobExcerpt')),text(r.get('jobGeo')),date_iso(r.get('pubDate')),amount(r,'salaryMin','salaryMax',r.get('salaryCurrency'),r.get('salaryPeriod')))
+            j.employment_type = text(r.get('jobType'))
         elif name=='Remote OK':
             j=Lead(text(r.get('position')),url_clean(r.get('url')),name,text(r.get('company')),text(r.get('description')),text(r.get('location')),date_iso(r.get('date')),amount(r,'salary_min','salary_max','currency/period not specified'))
         elif name=='Arbeitnow':
             j=Lead(text(r.get('title')),url_clean(r.get('url')),name,text(r.get('company_name')),text(r.get('description')),text(r.get('location')),date_iso(r.get('created_at')))
+            j.employment_type = text(r.get('job_types'))
             if r.get('remote'):j.location+=' | remote (country not confirmed)'
         elif name=='Remotive':
             j=Lead(text(r.get('title')),url_clean(r.get('url')),name,text(r.get('company_name')),text(r.get('description')),text(r.get('candidate_required_location')),date_iso(r.get('publication_date')),text(r.get('salary')))
+            j.employment_type = text(r.get('job_type')).replace('_', ' ')
         else:
-            j=Lead(text(r.get('title')),url_clean(r.get('applicationLink') or r.get('url')),name,text(r.get('companyName')),text(r.get('description')),text(r.get('locationRestrictions')),date_iso(r.get('pubDate')),amount(r,'minSalary','maxSalary',r.get('currency'),'period not specified'))
+            link = r.get('applicationLink') or r.get('url')
+            if expired(r.get('expiryDate')) or not url_clean(link):
+                continue
+            # Himalayas requires retaining the original tracking parameters on the application link.
+            location = text(r.get('locationRestrictions'))
+            zones = r.get('timezoneRestrictions') or []
+            if zones and 5.5 not in zones and '5.5' not in zones:
+                location = 'Remote (timezone limits outside IST)'
+            elif not location:
+                location = 'Remote (India timezone included)' if zones else 'Worldwide'
+            j = Lead(
+                text(r.get('title')), link, name, text(r.get('companyName')),
+                text(r.get('description') or r.get('excerpt')), location, feed_date(r.get('pubDate')),
+                amount(r, 'minSalary', 'maxSalary', r.get('currency'), r.get('salaryPeriod')),
+                employment_type=text(r.get('employmentType')),
+            )
         if j.title and j.url:out.append(j)
     return out
 
@@ -173,25 +218,118 @@ def discover_board(url):
     except ValueError:pass
     return None
 
+def locations(*places):
+    return ' | '.join(dict.fromkeys(filter(None, map(text, places))))
+
+
+def ashby_place(place):
+    if not isinstance(place, dict):
+        return text(place)
+    address = (place.get('address') or {}).get('postalAddress') or {}
+    label = text(place.get('location') or address.get('addressLocality'))
+    country = text(address.get('addressCountry'))
+    if country and country.lower() not in label.lower():
+        return ', '.join(filter(None, (label, country)))
+    return label
+
+
+def ashby_compensation(compensation):
+    """Keep mixed compensation usable as context without scoring it as base salary."""
+    if not isinstance(compensation, dict):
+        return '', text(compensation)
+    tiers = compensation.get('compensationTiers') or []
+    summaries = [tier.get('tierSummary') for tier in tiers if isinstance(tier, dict)]
+    summary = text(compensation.get('compensationTierSummary')
+                   or compensation.get('scrapeableCompensationSalarySummary'))
+    details = text(summaries).strip()
+    components = compensation.get('summaryComponents') or []
+    mixed = MIXED_COMPENSATION.search(f'{summary} {details}')
+    if (mixed or len(components) != 1 or not isinstance(components[0], dict)
+            or components[0].get('compensationType') != 'Salary'):
+        return '', details or summary
+    base = components[0]
+    period = {'1 YEAR': 'annual', '1 MONTH': 'monthly', '1 HOUR': 'hourly'}.get(base.get('interval'))
+    pay = amount(base, 'minValue', 'maxValue', base.get('currencyCode'), period)
+    return pay, '' if pay else summary
+
+
+def lever_job(row, company):
+    categories = row.get('categories') or {}
+    place = locations(categories.get('location'), *(categories.get('allLocations') or []))
+    if row.get('country') == 'IN' and not re.search(r'\bindia\b', place, re.I):
+        place = locations(place, 'India')
+    place = locations(place, row.get('workplaceType'))
+    pay_details = text(row.get('salaryDescriptionPlain') or row.get('salaryDescription'))
+    description = text([
+        row.get('descriptionPlain') or row.get('description'), row.get('lists'),
+        pay_details, row.get('additionalPlain') or row.get('additional'),
+    ]).strip()
+    salary = row.get('salaryRange') or {}
+    if isinstance(salary, dict):
+        period = {
+            'per-year-salary': 'annual', 'per-month-salary': 'monthly',
+            'per-hour-wage': 'hourly', 'per-week-salary': 'weekly',
+        }.get(salary.get('interval'), salary.get('interval'))
+        salary = amount(salary, 'min', 'max', salary.get('currency'), period)
+        if salary and MIXED_COMPENSATION.search(pay_details):
+            salary += ' (verify base and variable pay)'
+    return Lead(
+        text(row.get('text')), url_clean(row.get('hostedUrl') or row.get('applyUrl')),
+        'lever', company, description, place, date_iso(row.get('createdAt')), text(salary),
+        origin='ats', employment_type=text(categories.get('commitment')),
+    )
+
+
+def workable_place(row):
+    # The public widget uses "state" for a region. Older responses nest location details.
+    primary = row.get('location') or {}
+    places = row.get('locations') or [primary or row]
+    labels = []
+    for place in places:
+        if isinstance(place, dict):
+            label = ', '.join(filter(None, (text(place.get(key)) for key in ('city', 'region', 'country'))))
+            labels.append(label)
+        else:
+            labels.append(text(place))
+    if row.get('telecommuting') or (isinstance(primary, dict) and primary.get('telecommuting')):
+        labels.append('remote')
+    return locations(*labels)
+
+
 async def board_jobs(net,p,s):
     if not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',s):raise ValueError('invalid board identifier')
     if p=='greenhouse':url=f'https://boards-api.greenhouse.io/v1/boards/{s}/jobs?content=true'
     elif p=='lever':url=f'https://api.lever.co/v0/postings/{s}?mode=json'
     elif p=='ashby':url=f'https://api.ashbyhq.com/posting-api/job-board/{s}?includeCompensation=true'
-    elif p=='workable':url=f'https://www.workable.com/api/accounts/{s}?details=true'
+    elif p=='workable':url=f'https://apply.workable.com/api/v1/widget/accounts/{s}?details=true'
     elif p=='smartrecruiters':url=f'https://api.smartrecruiters.com/v1/companies/{s}/postings?limit=100'
     else:raise ValueError('unknown board provider')
     data=await net.get(url); rows=data if p=='lever' else data['content' if p=='smartrecruiters' else 'jobs'];out=[]
     if not isinstance(rows,list):raise ValueError('expected board job array')
     detail_budget=3
     for r in rows:
-        if p=='greenhouse':j=Lead(text(r.get('title')),url_clean(r.get('absolute_url')),p,s,text(r.get('content')),text(r.get('location')),date_iso(r.get('updated_at')),origin='ats')
-        elif p=='lever':j=Lead(text(r.get('text')),url_clean(r.get('hostedUrl')),p,s,text(r.get('descriptionPlain') or r.get('description'))+' '+text(r.get('lists')),text(r.get('categories',{}).get('location'))+' '+text(r.get('workplaceType')),date_iso(r.get('createdAt')),text(r.get('salaryRange')),origin='ats')
+        if not isinstance(r, dict):
+            continue
+        if p=='greenhouse':
+            if expired(r.get('application_deadline')):
+                continue
+            j = Lead(
+                text(r.get('title')), url_clean(r.get('absolute_url')), p,
+                text(r.get('company_name')) or s, text(unescape(r.get('content') or '')),
+                text(r.get('location')), date_iso(r.get('first_published') or r.get('updated_at')),
+                origin='ats', employment_type=text(r.get('employment_type')),
+            )
+        elif p=='lever':
+            j = lever_job(r, s)
         elif p=='workable':
-            if r.get('state') and r['state']!='published':continue
-            loc=r.get('location') or {}; loc_text=text(loc)
-            if isinstance(loc,dict) and loc.get('telecommuting'):loc_text+=' remote (country not confirmed)'
-            j=Lead(text(r.get('title')),url_clean(r.get('url') or r.get('shortlink')),p,s,text(r.get('full_description') or r.get('description'))+' '+text(r.get('requirements')),loc_text,date_iso(r.get('published_on')),origin='ats')
+            if text(r.get('state')).lower() in {'closed', 'archived', 'draft', 'unpublished', 'paused', 'expired'}:
+                continue
+            j = Lead(
+                text(r.get('title')), url_clean(r.get('url') or r.get('shortlink') or r.get('application_url')),
+                p, s, text([r.get('full_description') or r.get('description'), r.get('requirements')]).strip(),
+                workable_place(r), date_iso(r.get('published_on')), origin='ats',
+                employment_type=text(r.get('employment_type')),
+            )
         elif p=='smartrecruiters':
             title=text(r.get('name'));loc=r.get('location') or {};pid=str(r.get('id') or '')
             if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',pid):continue
@@ -204,6 +342,22 @@ async def board_jobs(net,p,s):
                     import logging
                     logging.getLogger('radar').warning('SmartRecruiters public posting detail unavailable: %s/%s: %s',s,pid,exc)
             j=Lead(title,url_clean(detail.get('postingUrl') or r.get('postingUrl') or f'https://jobs.smartrecruiters.com/{s}/{pid}'),p,text(r.get('company',{}).get('name')) or s,text(detail.get('jobAd',{}).get('sections',{})),text(loc)+(' remote (country not confirmed)' if isinstance(loc,dict) and loc.get('remote') else ''),date_iso(r.get('releasedDate')),origin='ats' if detail else 'search')
-        else:j=Lead(text(r.get('title')),url_clean(r.get('jobUrl')),p,s,text(r.get('descriptionPlain') or r.get('descriptionHtml')),text(r.get('location'))+' '+text(r.get('workplaceType')),date_iso(r.get('publishedAt')),text(r.get('compensation')),origin='ats')
+            employment = detail.get('typeOfEmployment') or r.get('typeOfEmployment')
+            j.employment_type = text(employment.get('label') if isinstance(employment, dict) else employment)
+        else:
+            if r.get('isListed') is False:
+                continue
+            alternatives = [ashby_place(place) for place in r.get('secondaryLocations') or []]
+            workplace = r.get('workplaceType') or ('remote' if r.get('isRemote') else '')
+            pay, summary = ashby_compensation(r.get('compensation'))
+            description = text(r.get('descriptionPlain') or r.get('descriptionHtml'))
+            if summary:
+                description += f' Compensation details for review: {summary}'
+            j = Lead(
+                text(r.get('title')), url_clean(r.get('jobUrl') or r.get('applyUrl')), p, s,
+                description, locations(ashby_place(r), *alternatives, workplace),
+                date_iso(r.get('publishedAt')), pay, origin='ats',
+                employment_type=text(r.get('employmentType')),
+            )
         if j.title and j.url:out.append(j)
     return out

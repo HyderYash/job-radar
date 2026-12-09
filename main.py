@@ -4,6 +4,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import httpx
 from radar.store import Store
+from radar.report import write_report
 from radar.engine import Engine
 from radar.sources import FEEDS, parse_feed, hn_jobs
 from radar.net import Network
@@ -12,7 +13,14 @@ from radar.expanded import RSS_FEEDS, parse_rss, hn_signals, github_hiring
 ROOT=Path(__file__).resolve().parent
 
 def settings():
-    cfg=json.loads((ROOT/'config.json').read_text());profile=json.loads((ROOT/'profile.json').read_text())
+    def read(name):
+        defaults = json.loads((ROOT / f"{name}.example.json").read_text())
+        private = ROOT / f"{name}.json"
+        if private.exists():
+            defaults.update(json.loads(private.read_text()))
+        return defaults
+
+    cfg, profile = read("config"), read("profile")
     token=os.environ.get('TELEGRAM_BOT_TOKEN','')
     path=ROOT/'.env'
     if path.exists():
@@ -57,19 +65,45 @@ async def doctor(cfg,profile,token):
         results=await asyncio.gather(*tasks,probe('SearXNG',search),probe('Ollama',ollama),probe('Telegram',telegram))
         return 0 if all(results) else 1
 
+def scan_exit_code(report):
+    if report["report_delivered"] is False:
+        return 1
+    if report["report_delivered"] and report["delivered"] < report["selected"]:
+        return 1
+    return 0 if report["raw_records"] else 2
+
+
 async def execute(args,cfg,profile,token,store):
     async with client() as c:
-        engine=Engine(store,c,cfg,profile,token,dry=args.command=='scan' and args.dry_run)
+        jobs_only = args.command == "jobs"
+        dry = not args.telegram if jobs_only else getattr(args, "dry_run", False)
+        engine = Engine(store, c, cfg, profile, token, dry=dry, jobs_only=jobs_only)
         if args.command=='telegram-test':
             if not token:print('No bot token. Run ./setup.sh or edit .env.');return 1
             ok=await engine.send('JOB RADAR PYTHON ONLINE — Telegram test');print('PASS: delivered' if ok else 'FAIL: not delivered');return 0 if ok else 1
-        if args.no_ai:cfg['ai_enabled']=False
-        if not token and not args.dry_run:print('Missing bot token; use ./setup.sh or scan --dry-run.');return 1
-        report=await engine.run();print(json.dumps(report,indent=2,ensure_ascii=False));return 0 if report['raw_records'] else 2
+        if getattr(args, 'no_ai', False):cfg['ai_enabled']=False
+        if not dry and (not token or not str(cfg.get("telegram_chat_id", "")).lstrip("-").isdigit()):
+            print("Configure Telegram with bash setup.sh or run the jobs command for local results.")
+            return 1
+        report = await engine.run()
+        filename = "jobs-preview.html" if args.command == "scan" and dry else "jobs.html"
+        dest = ROOT / "data" / filename
+        write_report(dest, engine.jobs, engine.review, report)
+        if jobs_only:
+            print(f"{len(engine.jobs)} matches · {len(engine.review)} need review · "
+                  f"{report['raw_records']} records · {len(report['warnings'])} warnings")
+            for job in engine.jobs[:10]:
+                print(f"₹{job.monthly_inr:,}/month · {job.title} · {job.company}\n{job.url}")
+        else:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        print(f"Shortlist: {dest}")
+        return scan_exit_code(report)
 
 def main():
     parser=argparse.ArgumentParser(description='JOB RADAR Python — no paid APIs')
     sub=parser.add_subparsers(dest='command',required=True)
+    jobs = sub.add_parser("jobs", help="Find jobs and save a local shortlist without paid services")
+    jobs.add_argument("--telegram", action="store_true", help="Also send new, qualifying matches to Telegram")
     scan=sub.add_parser('scan');scan.add_argument('--dry-run',action='store_true',help='no Telegram; uses separate preview database');scan.add_argument('--no-ai',action='store_true')
     sub.add_parser('doctor');sub.add_parser('telegram-test');sub.add_parser('status');sub.add_parser('export')
     a=sub.add_parser('mark');a.add_argument('key');a.add_argument('status',choices=['saved','applied','replied','interview','rejected','offer','skipped']);a.add_argument('--notes',default='')
@@ -87,9 +121,9 @@ def main():
         def safe(v):
             v=str(v or '');return "'"+v if v.startswith(('=','+','-','@','\t','\r')) else v
         with dest.open('w',newline='',encoding='utf-8-sig') as f:
-            writer=csv.writer(f);writer.writerow(['key','kind','score','title','company','source','url','eligibility','salary','pay_status','funding_status','status','flags'])
+            writer=csv.writer(f);writer.writerow(['key','kind','score','title','company','source','url','eligibility','salary','pay_status','funding_status','status','flags','employment_type','monthly_inr','minimum_inr','review_reason'])
             for row in rows:
-                p=json.loads(row['payload']);writer.writerow([safe(v) for v in [row['key'],row['kind'],row['score'],row['title'],row['company'],p['source'],p['url'],p['eligibility'],p['salary'],p['pay_status'],p['funding_status'],row['status'],', '.join(p['flags'])]])
+                p=json.loads(row['payload']);writer.writerow([safe(v) for v in [row['key'],row['kind'],row['score'],row['title'],row['company'],p['source'],p['url'],p['eligibility'],p['salary'],p['pay_status'],p['funding_status'],row['status'],', '.join(p['flags']),p.get('employment_type'),p.get('monthly_inr'),p.get('minimum_inr'),p.get('review_reason')]])
         print(dest);return 0
     if args.command=='mark':
         if not store.db.execute('SELECT 1 FROM leads WHERE key=?',(args.key,)).fetchone():print('Unknown key. Run export first.');return 1

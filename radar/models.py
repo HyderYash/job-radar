@@ -51,6 +51,10 @@ class Lead:
     pay_status: str = 'unknown'
     funding_status: str = 'unknown'
     analysis: dict = field(default_factory=dict)
+    employment_type: str = ''
+    monthly_inr: int | None = None
+    minimum_inr: int = 0
+    review_reason: str = ''
     @property
     def key(self): return hashlib.sha256((self.kind+'|'+url_clean(self.url)).encode()).hexdigest()[:24]
     @property

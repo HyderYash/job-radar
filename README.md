@@ -1,12 +1,42 @@
-# JOB RADAR | Python 1.1 — Expanded Discovery
+# Job Radar | Profile-based job search
 
-A local-first research engine for engineering job search and founding-team discovery. No n8n, paid search, or commercial AI APIs. The Git distribution contains example configuration only. Run setup or copy the examples to `profile.json` and `config.json`, then fill them in locally. Never commit those files or `.env`.
+## Run a free job search
+
+From the project directory on macOS or Linux with Python 3.10 or newer, run
+
+```bash
+bash find-jobs.sh
+```
+
+The launcher creates a local virtual environment, installs the two Python dependencies and copies missing example settings. It opens `data/jobs.html` in an interactive Mac terminal. On other systems, open the file directly. The job search runs locally using public feeds and employer boards. Telegram, Docker, SearXNG and Ollama are optional.
+
+The primary list shows matching India or worldwide roles sorted by the low end of advertised pay. Each entry includes its source link, location, skills, posting date when available, and employer application instructions when detected. The search keeps a separate **Needs review** section for uncertain pay, location or source evidence. Review entries stay out of job alerts.
+
+| Type | Required monthly pay | Annual equivalent |
+| --- | ---: | ---: |
+| Job or contract | ₹1,50,000 | ₹18,00,000 |
+| Internship | ₹50,000 | ₹6,00,000 |
+
+Annual figures are divided by 12 before deductions. A range must meet the floor at its low end. Explicitly unpaid roles and ranges entirely below the floor are filtered out. Hourly pay counts only with explicitly guaranteed monthly hours. One-off payments, ceilings and unclear cash components require review. A public Frankfurter exchange-rate table supplies INR estimates for explicitly named foreign currencies. It is cached for the day. A failed or stale rate lookup sends affected listings to review. Confirm actual cash pay and location terms with the employer.
+
+Edit `profile.json` to customize `skills`, `target`, `graduationYear`, `salaryTargetINRAnnual` and `internshipMinimumINRMonthly`. A role qualifies for the internship floor when its title or published employment type identifies an internship. Existing private configuration overrides the examples. Keep private JSON, data, logs and `.env` out of Git.
+
+Use `config.json` to edit the India-filtered Himalayas keyword searches in `remote_queries`, the employer URLs in `seed_boards`, source exclusions and the fit score. The default job search also checks YC engineering listings, an India-specific Jobicy feed and the direct feeds below. Per-source cooldowns reuse recent results. The scan details show warnings and cached record counts. Public sources can change or omit openings.
+
+```bash
+.venv/bin/python main.py jobs
+.venv/bin/python main.py mark LEAD_KEY applied
+.venv/bin/python main.py mark LEAD_KEY skipped
+.venv/bin/python main.py status
+```
+
+The key appears on each card. Marked applications and skipped roles are suppressed on future runs. The script leaves application submission to you. For configured Telegram delivery, use `bash find-jobs.sh --telegram`. The existing `scan` command also covers startup signals, indexed web searches and optional AI assessments. Both commands apply the same job pay floors. The combined scan uses `data/jobs-preview.html` for dry runs.
 
 ## Upgrade from Python 1.0 (optional)
 
 Extract this ZIP into a separate folder first. Stop the old schedule (`bash stop_schedule.sh` inside the old project) and make sure no scan is running. In this new folder run `bash migrate_from.sh /absolute/path/to/old/job-radar-python` to copy the existing private Telegram token, candidate profile, supported personal settings, and a consistent SQLite backup. The migration refuses to overwrite existing production data or credentials. The old project is unchanged. Then run `bash setup.sh`, `doctor`, `scan --dry-run`, `scan` and `bash install_schedule.sh` in the new folder. If you have never installed V1, skip migration and follow the quick start.
 
-## Quick start on your Mac mini M4
+## Optional combined scan and Telegram setup on macOS
 
 1. Disable old n8n schedules to prevent duplicate alerts. Do not delete the n8n database yet.
 2. Start Docker Desktop and Ollama. In the extracted project directory:
@@ -55,13 +85,13 @@ CSV is at `data/opportunities.csv` (includes all observed leads, even rejected o
 
 - Direct adapters: Jobicy, Remote OK, Arbeitnow, We Work Remotely RSS, Remotive, Himalayas and actual top-level employer comments in the latest Hacker News hiring thread. Public endpoints can change. No accounts or paid keys required for these integrations as configured. Preserve source attribution and URLs. Remotive at most once every six hours; other feed attempts at most once every two hours. Manual `doctor` makes additional live calls, so use sparingly.
 - Ten additional public RSS feeds: Python.org Jobs; Remote First Jobs Python, React and AI; TechCrunch Venture and Startups; EU-Startups Funding; Crunchbase News; Inc42 News; Entrackr. Direct public forum discovery adds HN Launch HN, HN hiring stories, and targeted public GitHub issue search. GitHub results are unverified forum leads, not employer-confirmed vacancies. Source attribution and original URLs are retained. Every source is independently parsed and reported; `disabled_sources` accepts exact source labels, `expanded_sources: false` disables these 13 new integrations, and `doctor` checks enabled endpoints. Some feeds may redirect, return HTML instead of RSS, be blocked, or change schemas; these fail visibly rather than being assumed healthy. These endpoint URLs are based on published docs or feed directories, not live requests from the build sandbox.
-- 116 job themes and 90 startup themes (206 total), balanced across site families and rotated persistently; 24 of each per cycle, up to eight additional page/freshness-fallback requests and 24 targeted follow-up searches. The nominal ceiling is 80 metasearch requests per cycle; the 20-minute soft budget and source throttling may reduce it. Freshness is requested on alternating queries and falls back to unfiltered results within the extra-request allowance. These are query themes, not 206 dedicated integrations. LinkedIn, X, Reddit, VC sites and niche forums are indexed web search only. No scraping authenticated accounts, CAPTCHAs or private content. SearXNG upstream engines can throttle or return empty results; the run reports this.
+- 116 fixed job themes plus profile-based searches and 90 startup themes, balanced across site families and rotated persistently; 24 of each per cycle, up to eight additional page/freshness-fallback requests and 24 targeted follow-up searches. The nominal ceiling is 80 metasearch requests per combined scan and the 20-minute soft budget and source throttling may reduce it. Freshness is requested on alternating queries and falls back to unfiltered results within the extra-request allowance. These are query themes, not 206 dedicated integrations. LinkedIn, X, Reddit, VC sites and niche forums are indexed web search only. No scraping authenticated accounts, CAPTCHAs or private content. SearXNG upstream engines can throttle or return empty results; the run reports this.
 - Direct ATS adapters for Greenhouse, Lever, Ashby, Workable and SmartRecruiters, up to 36 discovered boards per cycle and a 1,200-board watchlist. SmartRecruiters listing requests are bounded to the first 100 postings and up to three relevant detail requests per board; incomplete postings are treated as search-quality evidence. The second board pass can check boards discovered during follow-up within the same cycle. `seed_boards` in config accepts public career URLs such as `https://jobs.ashbyhq.com/company-slug`. Boards not reached in the same cycle remain on the persistent watchlist. Do not treat a board name as an independently verified employer identity.
-- Local score, known scam-pattern rejection, India eligibility and early-career fit, explicit INR annual salary matching. Non-INR or ambiguous compensation stays unverified. Unknown salaries are allowed with fewer points. Some legitimate roles may be rejected by conservative filters; inspect export and tune the rules. Founding/funded startup signals have a separate score, not a guaranteed job, and fundraising is never counted as secured funding. Search result publication dates may be incomplete. Search snippets are explicitly unverified; this version does not retrieve arbitrary original article pages, confirm a founder's identity, verify funding independently or determine actual company runway. ATS listings and HN comments provide fuller descriptions. No automated comments, DMs, applications or emails.
+- Profile-based scoring includes scam-pattern rejection, India eligibility, early-career fit and the pay checks above. Some legitimate roles may be rejected by conservative filters; inspect export and tune the rules. Founding/funded startup signals have a separate score, not a guaranteed job, and fundraising is never counted as secured funding. Search result publication dates may be incomplete. Search snippets are explicitly unverified; this version does not retrieve arbitrary original article pages, confirm a founder's identity, verify funding independently or determine actual company runway. ATS listings and HN comments provide fuller descriptions. No automated comments, DMs, applications or emails.
 - Ollama reviews up to 9 selected opportunities serially using the configured local model; review failure falls back to deterministic assessment, with warnings. Model cannot send or execute anything, or alter hard screening rules. AI text is advisory and may be inaccurate. Draft outreach is generic by default; personalise with your actual projects and review before sending. 
 - Caps: up to 6 jobs and 3 funding signals per run, 18 jobs and 8 funding signals per IST day; at most 2 known-company picks per cycle. Telegram success required before counting delivery. Ambiguous send failures can still lead to a duplicate on a future cycle. Cross-source dedup by normalized company/title/location is approximate. Unknown compensation is capped at 84; unknown location at 64, which is below the default job-alert threshold. Public forum posts remain unverified and are capped at 84. No claims of scam-free opportunities. Never pay a recruiter.
 - Per-host pacing, bounded async networking, retries on transient failures, cooldown for 403/429, soft 20-minute research budget (network calls already in progress and Telegram delivery can extend runtime). No artificial two-minute wait. 
-- ₹0 paid API calls; existing electricity/internet excluded. No paid service credentials needed. The project uses only local Ollama, local SearXNG, public feeds and Telegram. Public services may change their terms; review if redistributing or using commercially.
+- ₹0 paid API calls; existing electricity/internet excluded. No paid service credentials needed. The engine uses public job sources, an optional public exchange-rate feed, local Ollama and SearXNG, and optional Telegram. Public services may change their terms; review if redistributing or using commercially.
 
 ## Architecture and next iterations
 
@@ -80,7 +110,7 @@ CSV is at `data/opportunities.csv` (includes all observed leads, even rejected o
 
 ## Test scope
 
-The included test suite uses local fixtures and HTTP mock transport. No actual Telegram messages or API requests are made by tests. The build environment could not resolve jobicy.com, techcrunch.com or api.github.com; Mac-side end-to-end live validation is required. No launchd install was performed here.
+The offline suite uses generated fixtures and mock HTTP responses to exercise source parsing, compensation floors and conversions, profile scoring, repeat scans, HTML output and Telegram delivery failures. Run it with `.venv/bin/python -m unittest discover -s tests -v`.
 
 ## Additional references
 

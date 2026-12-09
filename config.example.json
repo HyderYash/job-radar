@@ -14,11 +14,37 @@
   "daily_job_alerts": 18,
   "daily_funding_alerts": 8,
   "per_company_per_cycle": 2,
-  "seed_boards": [],
+  "seed_boards": [
+    "https://jobs.ashbyhq.com/certa",
+    "https://jobs.ashbyhq.com/posthog",
+    "https://jobs.ashbyhq.com/sarvam",
+    "https://jobs.ashbyhq.com/outmarket",
+    "https://jobs.lever.co/Wayground",
+    "https://jobs.lever.co/hevodata",
+    "https://jobs.lever.co/weekdayworks",
+    "https://jobs.lever.co/fireworkhq",
+    "https://job-boards.greenhouse.io/formaaiinc3",
+    "https://job-boards.greenhouse.io/karya",
+    "https://job-boards.greenhouse.io/globalizationpartners",
+    "https://apply.workable.com/richpanel-1",
+    "https://apply.workable.com/bestex-research",
+    "https://apply.workable.com/wati-dot-io"
+  ],
   "telegram_chat_id": "REPLACE_WITH_CHAT_ID",
   "extra_search_pages_per_track": 4,
   "expanded_sources": true,
   "freshness_search": true,
   "max_watchlist": 1200,
-  "disabled_sources": []
+  "disabled_sources": [],
+  "remote_queries": [
+    "software engineer",
+    "full stack",
+    "backend",
+    "AI engineer",
+    "frontend",
+    "software intern",
+    "TypeScript contract",
+    "Python developer"
+  ],
+  "convert_currency": true
 }

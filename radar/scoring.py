@@ -1,5 +1,6 @@
 import re
 from datetime import datetime, timezone
+from .pay import salary_status, is_intern
 
 SKILLS={
  'TypeScript':r'typescript','JavaScript':r'javascript','Python':r'python','SQL':r'sql','Node.js':r'node(?:\.js|js| js)','Fastify':r'fastify','FastAPI':r'fastapi','REST':r'rest(?:ful)? api[s]?','Prisma':r'prisma','PostgreSQL':r'postgres(?:ql)?','MongoDB':r'mongodb','Redis':r'redis','OpenAI API':r'openai','Anthropic API':r'anthropic','embeddings':r'embeddings?','Chroma':r'chroma(?:db)?','RAG':r'rag|retrieval.augmented generation','React':r'react(?:\.js|js)?','Next.js':r'next(?:\.js|js| js)','Tailwind':r'tailwind','Docker':r'docker','GitHub Actions':r'github actions','Jest':r'jest','Vercel':r'vercel','AWS':r'aws','WebSockets':r'websockets?','ElevenLabs':r'elevenlabs','Stripe':r'stripe','LLM':r'llms?|large language models?'
@@ -26,56 +27,81 @@ def eligibility(l):
     # Explicit restriction overrides general worldwide marketing text.
     excluded=r'\b(?:us|u\.s\.|usa|united states|canada|uk|united kingdom|eu|europe|australia|germany)\s*(?:only|candidates only|residents only)|\b(?:only|must (?:be based|reside|live))\s+(?:in\s+)?(?:the\s+)?(?:us|usa|united states|canada|uk|europe|eu|germany)\b|\b(?:us|united states|canadian|uk)\s+work authorization required|\bnot (?:open|available) to (?:candidates (?:in|from) )?india\b'
     if re.search(excluded,t):return 'restricted'
-    if has('onsite|on.site|hybrid',loc) and not has('india|pune|bengaluru|bangalore|mumbai|delhi|hyderabad',loc):return 'restricted'
-    if has('india|pune|bengaluru|bangalore|mumbai|delhi|hyderabad|chennai',loc) or re.search(r'\b(?:remote|based|candidates|hiring)\s+(?:in|from|within)\s+india\b|\bindia\s+(?:remote|only)\b',desc):return 'India listed; confirm terms'
+    india = has('india|pune|bengaluru|bangalore|mumbai|delhi|hyderabad|chennai|gurugram|gurgaon|noida|ahmedabad|kolkata|maharashtra|karnataka|kerala|jaipur|kochi|indore', loc)
+    if not india and has('onsite|on.site|hybrid|us|usa|united states|canada|uk|united kingdom|emea|europe|eu|australia|germany|latam|north america', loc):
+        return 'restricted'
+    if india or re.search(r'\b(?:remote|based|candidates|hiring)\s+(?:in|from|within)\s+india\b|\bindia\s+(?:remote|only)\b',desc):return 'India listed; confirm terms'
     if has('worldwide|anywhere|global remote|remote worldwide',loc) or re.search(r'\bremote (?:from )?(?:anywhere|worldwide)\b',desc):return 'worldwide stated; confirm India'
     if loc and re.fullmatch(r'(?:remote\s*[-:|,]?\s*)?(?:united states|usa|us|canada|europe|eu|uk|united kingdom|germany|australia)(?:\s*\(remote\))?',loc.strip()):return 'restricted'
     if re.search(r'\b(?:montreal|toronto|san francisco|new york|london)\s*(?:based|preferred)\b|\b(?:canada|canadian|us) candidates preferred\b',t):return 'location preference; verify'
     if has('remote|distributed',t):return 'remote stated; country unknown'
     return 'unknown'
 
-def salary_status(l,target):
-    # Only explicit INR annual amounts can be compared without FX guesses. Other pay stays visible.
-    s=l.salary.lower().replace(',','');
-    if not s:
-        # Preserve explicit salary phrase only, not an unrelated funding number.
-        m=re.search(r'(?:salary|compensation|pay)\s*[:–-]?\s*((?:₹|inr|rs\.?|\$|usd|€|eur|£|gbp)\s*\d[\d.,]*(?:\s*(?:k|lakh|lpa|lac))?(?:\s*[-–]\s*(?:₹|inr|rs\.?|\$|usd)?\s*\d[\d.,]*(?:\s*(?:k|lakh|lpa|lac))?)?(?:\s*(?:per year|annually|/year|per month|/month|per hour|/hr|lpa))?)',l.description,re.I)
-        if m:l.salary=m.group(1);s=l.salary.lower().replace(',','')
-    if not s:return 'unknown',0
-    if not (has('inr|rs|lpa|lakh|lac',s) or '₹' in s):return 'stated; currency/period/India applicability needs review',4
-    vals=[float(x) for x in re.findall(r'\d+(?:\.\d+)?',s)]
-    if not vals:return 'stated; needs review',4
-    scale=100000 if has('lpa|lakh|lac',s) else (1000 if re.search(r'\d\s*k\b',s) else 1)
-    if re.search(r'per month|/month|monthly|/mo\b',s):scale*=12
-    elif not has('lpa|annual|annually|year|yearly|per annum',s):return 'stated; pay period unknown',4
-    lo,hi=min(vals)*scale,max(vals)*scale
-    if hi<target:return 'below target (stated INR)',0
-    if lo>=target:return 'meets target (stated INR)',20
-    return 'range overlaps target (stated INR)',10
+def matched_skills(profile, text):
+    patterns = {name.casefold(): pattern for name, pattern in SKILLS.items()}
+    skills = profile.get("skills", list(SKILLS))
+    return [name for name in dict.fromkeys(skills) if name.strip()
+            and has(patterns.get(name.casefold(), re.escape(name)), text)]
 
-def score_job(l,target=1800000):
-    l.flags=scam_flags(l.title+' '+l.description);l.reasons=[];l.score=0
-    title=l.title.lower(); alltext=title+' '+l.description; l.skills=[k for k,p in SKILLS.items() if has(p,alltext)]
+
+def target_match(profile, title):
+    def normalize(value):
+        return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+    normalized = normalize(title)
+    return any(normalize(role) and has(re.escape(normalize(role)), normalized)
+               for role in profile.get("target", []))
+
+
+def wrong_cohort(description, year):
+    if not year:
+        return False
+    match = re.search(
+        r"\b(?:graduating (?:batch(?:es)?|in)|class of|graduation year|batch of|graduates? (?:in|of))"
+        r"\s*[:\-]?\s*(20\d\d)(?:\s*(?:to|through|or|and|[-–/,&])\s*(20\d\d))?",
+        description, re.I)
+    return bool(match and not int(match[1]) <= int(year) <= int(match[2] or match[1]))
+
+
+def score_job(l, target=1800000, *, profile=None, rates=None):
+    profile = profile or {}
+    l.flags = scam_flags(l.title + ' ' + l.description)
+    l.reasons = []
+    l.score = 0
+    l.review_reason = ""
+    l.monthly_inr = None
+    l.minimum_inr = 0
+    title = l.title.lower()
+    alltext = title + ' ' + l.description
+    l.skills = matched_skills(profile, alltext)
+    relevant_title = target_match(profile, title)
     if l.flags:return 'scam_or_closed'
     if has('staff|principal|senior|sr|director|architect|head of engineering|engineering manager|vice president|vp|distinguished|tech lead',title):return 'senior'
     if re.search(r'\b(?:minimum|at least|required|must have)\s*(?:of\s*)?(?:[5-9]|1[0-9])\+?\s*years|\b(?:[5-9]|1[0-9])\+\s*years (?:of )?(?:professional|commercial|software|engineering|experience)',l.description,re.I):return 'senior'
     if re.search(r'\b(?:c\+\+|golang|go engineer|kubernetes|ceph|distributed storage|embedded|automotive|industrial architecture|observability|identity management|ios|android|sap|salesforce|devops|site reliability|sre|firmware|hardware|security engineer|data scientist)\b',title,re.I) or 'c++' in title:return 'unrelated'
-    if not has('engineer|developer|programmer|full.stack|backend|back.end|front.end|frontend|software|intern|technical co.founder',title):return 'unrelated'
+    if not relevant_title and not has('engineer|engineering|developer|programmer|full.stack|backend|back.end|front.end|frontend|software|sde|swe|technical co.founder|machine learning|ai intern',title):return 'unrelated'
     if re.search(r'\b(?:seeking work|looking for (?:a job|work)|available for hire|hire me|who wants to be hired|jobs in|jobs near|jobs hiring near|job board|job listings|job openings in)\b',title):return 'unrelated'
     if l.origin=='search' and not re.search(r'\b(?:hiring|apply|join|looking for|vacancy|opening|job|engineer)\b',alltext,re.I):return 'unrelated'
     if l.origin in ('search','forum','rss') and re.search(r'\b(?:interview questions|salary guide|how to become|job search tips|course|bootcamp|resume template|hiring trends|jobs roundup)\b',title,re.I):return 'unrelated'
-    if not l.skills and not has('ai|llm|full.stack|backend|node|typescript|python|automation',title):return 'unrelated'
+    if not l.skills and not relevant_title:
+        return 'unrelated'
+    if wrong_cohort(l.description, profile.get("graduationYear")):
+        return 'graduation'
     l.eligibility=eligibility(l)
     if l.eligibility=='restricted':return 'location'
-    l.pay_status,pay=salary_status(l,target)
-    if l.pay_status.startswith('below target') and not has('founding|first engineer|intern',title):return 'low_salary'
-    tech=min(30,5*len(l.skills));
-    if has('ai|llm|rag|full.stack|backend|typescript|node|python',title):tech=min(30,tech+8)
+    l.pay_status, pay = salary_status(l, profile.get("salaryTargetINRAnnual", target),
+                                      rates, profile.get("internshipMinimumINRMonthly", 50000))
+    if l.pay_status.startswith('below target'):
+        return 'low_salary'
+    tech = min(30, 5 * len(l.skills))
+    if relevant_title:
+        l.reasons.append('Target role matches profile')
+        tech = min(35, tech + 8)
+    if has('ai|llm|rag|full.stack|backend|typescript|node|python',title):tech=min(35,tech+8)
     geo={'India listed; confirm terms':25,'worldwide stated; confirm India':18,'remote stated; country unknown':8,'location preference; verify':4}.get(l.eligibility,0)
     founding=15 if has('founding|first engineer|first engineering hire|early engineering',title) else (8 if has('pre.seed|seed.stage|early.stage startup',alltext) else 2)
-    exp=10 if has('junior|early.career|entry.level|graduate|intern|associate|founding',title) else 5
+    exp=10 if is_intern(l) or has('junior|early.career|entry.level|graduate|associate|founding',title) else 5
     age=age_days(l.posted);fresh=5 if age is not None and 0<=age<=7 else (3 if age is not None and age<=30 else 0)
-    if age is not None and age>60:return 'stale'
+    if age is not None and age>60 and l.origin!='ats':return 'stale'
     # Bonus for first-party or direct feeds over a snippet only; max 100.
     quality=10 if l.origin=='ats' else (8 if l.origin=='feed' else (5 if l.origin in ('forum','rss') else 0))
     l.score=min(100,tech+geo+pay+founding+exp+fresh+quality)
@@ -85,6 +111,12 @@ def score_job(l,target=1800000):
     if l.pay_status=='unknown':l.score=min(84,l.score)
     if l.pay_status=='unknown':l.reasons.append('Salary not disclosed')
     l.reasons.extend([f'Skills: {", ".join(l.skills) or "title match only"}',l.eligibility,l.pay_status])
+    if not l.pay_status.startswith('meets target'):
+        return 'review_pay'
+    if not l.eligibility.startswith(('India listed', 'worldwide stated')):
+        return 'review_location'
+    if l.origin in ('search', 'forum'):
+        return 'review_source'
     return 'ok'
 
 def score_funding(l):

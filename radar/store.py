@@ -3,6 +3,35 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
+from .models import url_clean
+
+
+# A feed can supply 40 links, a publisher excerpt and three follow-up results.
+MAX_SAVED_LINKS = 48
+REVIEW_FIELDS = (
+    'description', 'location', 'salary', 'posted', 'eligibility',
+    'pay_status', 'funding_status', 'flags',
+)
+
+
+def merge_research(current, previous):
+    # The same URL can be reused for a different opening.
+    if any(current[k] != previous.get(k) for k in ('title', 'company', 'kind')):
+        return
+
+    if not current['analysis'] and all(current[k] == previous.get(k) for k in REVIEW_FIELDS):
+        current['analysis'] = previous.get('analysis') or {}
+
+    links = {}
+    for item in current['evidence'] + (previous.get('evidence') or []):
+        url = url_clean(item.get('url'))
+        if url:
+            links.setdefault(url, item)
+        if len(links) >= MAX_SAVED_LINKS:
+            break
+    current['evidence'] = list(links.values())
+
+
 class Store:
     def __init__(self,path):
         Path(path).parent.mkdir(parents=True,exist_ok=True) if path!=':memory:' else None
@@ -27,9 +56,25 @@ class Store:
     def health(self,source,count,error=''):
         now=time.time()
         with self.db:self.db.execute('''INSERT INTO health VALUES(?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET attempted=excluded.attempted,success=COALESCE(excluded.success,health.success),count=excluded.count,error=excluded.error''',(source,now,None if error else now,count,error[:500]))
-    def save(self,l):
-        now=time.time()
-        with self.db:self.db.execute('''INSERT INTO leads VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET fingerprint=excluded.fingerprint,title=excluded.title,company=excluded.company,score=excluded.score,payload=excluded.payload,last_seen=excluded.last_seen''',(l.key,l.fingerprint,l.kind,l.title,l.company,l.score,json.dumps(l.asdict(),ensure_ascii=False),now,now))
+    def save(self, l):
+        key = l.key
+        payload = l.asdict()
+        with self.db:
+            # Lock before reading so a second writer cannot overwrite newer research.
+            if not self.db.in_transaction:
+                self.db.execute('BEGIN IMMEDIATE')
+            row = self.db.execute('SELECT payload FROM leads WHERE key=?', (key,)).fetchone()
+            if row:
+                merge_research(payload, json.loads(row['payload']))
+            now = time.time()
+            self.db.execute('''
+                INSERT INTO leads VALUES(?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(key) DO UPDATE SET
+                    fingerprint=excluded.fingerprint, title=excluded.title,
+                    company=excluded.company, score=excluded.score,
+                    payload=excluded.payload, last_seen=excluded.last_seen
+            ''', (key, l.fingerprint, l.kind, l.title, l.company, l.score,
+                  json.dumps(payload, ensure_ascii=False), now, now))
     def seen(self,l):
         return bool(self.db.execute('SELECT 1 FROM alerts WHERE key=? OR fingerprint=?',(l.key,l.fingerprint)).fetchone())
     def day(self):return datetime.now(ZoneInfo('Asia/Kolkata')).date().isoformat()

@@ -5,11 +5,17 @@ from .models import Lead,text,url_clean
 from .sources import FEEDS, JOB_QUERIES,FUNDING_QUERIES,parse_feed,hn_jobs,search_leads,discover_board,board_jobs
 from .scoring import score_job,score_funding
 from .net import Network
+from .pay import exchange_rates
+from .yc import yc_jobs
 from .expanded import RSS_FEEDS, parse_rss, hn_signals, github_hiring
 
 log=logging.getLogger('radar')
 
 def rotate(queries,cursor,n):return [queries[(cursor+i)%len(queries)] for i in range(min(n,len(queries)))]
+
+def rank(lead):
+    return lead.monthly_inr or 0, lead.score, lead.posted
+
 
 def lead_message(l,profile):
     lines=[f'JOB RADAR • {"JOB" if l.kind=="job" else "STARTUP SIGNAL (not a job offer)"} • {l.score}/100',l.title]
@@ -17,6 +23,11 @@ def lead_message(l,profile):
     lines.extend([f'Source: {l.source} | {l.origin}',l.url])
     if l.kind=='job':
         lines.extend([f'Location: {l.eligibility}',f'Pay: {l.salary or "Not disclosed"} | {l.pay_status}',f'Skills: {", ".join(l.skills) or "not yet established"}'])
+        if l.monthly_inr is not None:
+            lines.append(f"Monthly lower bound: ₹{l.monthly_inr:,} · minimum ₹{l.minimum_inr:,}")
+        for item in l.evidence:
+            if item.get("type") == "application instructions" and url_clean(item.get("url")):
+                lines.append("Employer application link: " + item["url"])
     else:lines.append(l.funding_status)
     lines.append(f'Date: {l.posted[:10] or "Unknown"}')
     if l.evidence:
@@ -32,8 +43,12 @@ def lead_message(l,profile):
     return '\n'.join(lines)[:3900]
 
 class Engine:
-    def __init__(self,store,client,cfg,profile,token='',dry=False):
+    def __init__(self,store,client,cfg,profile,token='',dry=False,jobs_only=False):
         self.store=store;self.net=Network(client);self.client=client;self.cfg=cfg;self.profile=profile;self.token=token;self.dry=dry
+        self.jobs_only = jobs_only
+        self.jobs = []
+        self.review = []
+        self.rates = {}
         self.stats=Counter();self.reject=Counter();self.errors=[];self.started=time.monotonic();self.wall=time.time();self.raw=[]
     def remaining(self):return self.cfg['scan_budget_seconds']-(time.monotonic()-self.started)
     def issue(self,name,e):
@@ -48,20 +63,69 @@ class Engine:
     async def feed(self,name,url):return parse_feed(name,await self.net.get(url,as_json=name!='We Work Remotely'))
     async def extra_feed(self,name,url,kind):
         return parse_rss(name,await self.net.get(url,as_json=False),kind)
+    def cached(self, name):
+        # Reuse only the most recent successful batch during provider cooldown.
+        keys = self.store.get("batch:" + name, [])
+        leads = []
+        for key in keys:
+            row = self.store.db.execute("SELECT payload FROM leads WHERE key=?", (key,)).fetchone()
+            if row:
+                leads.append(Lead(**json.loads(row[0])))
+        self.stats["cached records"] += len(leads)
+        return leads
+
+    async def batch(self, name, hours, fetch):
+        if not self.store.due(name, hours):
+            return self.cached(name)
+        rows = await self.source(name, fetch)
+        self.store.set("batch:" + name, [lead.key for lead in rows])
+        return rows
+
+    async def remote_jobs(self, query):
+        data = await self.net.get("https://himalayas.app/jobs/api/search",
+                                  {"country": "IN", "q": query, "sort": "recent"})
+        return parse_feed("Himalayas", data)
+
     async def discover(self):
-        disabled=set(self.cfg.get('disabled_sources',[]))
-        tasks=[self.source(name,lambda n=name,u=url:self.feed(n,u)) for name,(url,hours) in FEEDS.items() if name not in disabled and self.store.due(name,hours)]
-        if 'Hacker News' not in disabled and self.store.due('Hacker News',1):tasks.append(self.source('Hacker News',lambda:hn_jobs(self.net)))
-        if self.cfg.get('expanded_sources',True):
-            tasks.extend(self.source(name,lambda n=name,u=url,k=kind:self.extra_feed(n,u,k)) for name,(url,hours,kind) in RSS_FEEDS.items() if name not in disabled and self.store.due(name,hours))
-            for name,kind in [('Hacker News / Launch HN','funding'),('Hacker News / hiring stories','job')]:
-                if name not in disabled and self.store.due(name,2):tasks.append(self.source(name,lambda k=kind:hn_signals(self.net,k)))
-            if 'GitHub public issues' not in disabled and self.store.due('GitHub public issues',4):tasks.append(self.source('GitHub public issues',lambda:github_hiring(self.net)))
-        # Separate source families run concurrently; avoid blocking direct feeds on local search locks.
-        for name,queries,kind in [('jobs',JOB_QUERIES,'job'),('funding',FUNDING_QUERIES,'funding')]:
-            cursor=self.store.get('cursor_'+name,0);qs=rotate(queries,cursor,self.cfg['search_queries_per_track'])
-            tasks.append(self.search_track(qs,kind,cursor,name))
-        for batch in await asyncio.gather(*tasks):self.raw.extend(batch)
+        disabled = set(self.cfg.get("disabled_sources", []))
+        tasks = []
+
+        def schedule(name, hours, fetch):
+            if name not in disabled:
+                tasks.append(self.batch(name, hours, fetch))
+
+        for name, (url, hours) in FEEDS.items():
+            schedule(name, hours, lambda n=name, u=url: self.feed(n, u))
+        schedule("Hacker News", 1, lambda: hn_jobs(self.net))
+        if self.cfg.get("expanded_sources", True):
+            for name, (url, hours, kind) in RSS_FEEDS.items():
+                if not self.jobs_only or kind == "job":
+                    schedule(name, hours, lambda n=name, u=url, k=kind: self.extra_feed(n, u, k))
+            if not self.jobs_only:
+                schedule("Hacker News / Launch HN", 2, lambda: hn_signals(self.net, "funding"))
+            schedule("Hacker News / hiring stories", 2, lambda: hn_signals(self.net, "job"))
+            schedule("GitHub public issues", 4, lambda: github_hiring(self.net))
+
+        if self.jobs_only or self.cfg.get("expanded_sources", True):
+            schedule("Y Combinator", 2, lambda: yc_jobs(self.net))
+            if "Jobicy" not in disabled:
+                schedule("Jobicy India", 2, lambda: self.feed(
+                    "Jobicy", "https://jobicy.com/api/jobs?count=50&geo=india&industry=engineering"))
+            if "Himalayas" not in disabled and "Himalayas India" not in disabled:
+                for query in dict.fromkeys(self.cfg.get("remote_queries", [])):
+                    schedule("Himalayas India / " + query, 2, lambda q=query: self.remote_jobs(q))
+
+        if not self.jobs_only:
+            targeted = [f'"{title}" remote India hiring salary' for title in self.profile.get("target", [])]
+            jobs = targeted + ["remote worldwide software contractor monthly pay",
+                               "India paid software internship monthly stipend"] + JOB_QUERIES
+            for name, queries, kind in [("jobs", jobs, "job"), ("funding", FUNDING_QUERIES, "funding")]:
+                cursor = self.store.get("cursor_" + name, 0)
+                selected = rotate(queries, cursor, self.cfg["search_queries_per_track"])
+                tasks.append(self.search_track(selected, kind, cursor, name))
+        for batch in await asyncio.gather(*tasks):
+            self.raw.extend(batch)
+
     async def search_track(self,queries,kind,cursor=0,cursor_name=None):
         out=[];failed=0;warnings=0;attempted=0;extra=0;seen=set()
         # Keep sufficient time for ATS, deeper research and AI. Fresh search is preferred on alternating themes.
@@ -106,28 +170,36 @@ class Engine:
     async def poll_boards(self,limit=None):
         async def one(p,s):
             self.store.mark_board(p,s)
-            return await self.source(f'ATS {p}/{s}',lambda:board_jobs(self.net,p,s))
+            return await self.batch(f'ATS {p}/{s}', 2, lambda: board_jobs(self.net,p,s))
         if self.remaining()<60:return
         boards=self.store.boards(self.cfg['max_board_checks'] if limit is None else limit);self.stats['boards checked']+=len(boards)
         for batch in await asyncio.gather(*(one(r['provider'],r['slug']) for r in boards)):self.raw.extend(batch)
     def shortlist(self,raw):
         by_key={}
         # Prefer direct evidence over a snippet for identical URLs.
+        priority = {"search": 0, "forum": 1, "rss": 2, "feed": 3, "ats": 4}
         for l in raw:
-            if not l.url or not l.title:continue
-            if l.key not in by_key or (by_key[l.key].origin=='search' and l.origin!='search'):by_key[l.key]=l
+            if not url_clean(l.url) or not l.title:
+                continue
+            prior = by_key.get(l.key)
+            if prior is None or priority.get(l.origin, 0) > priority.get(prior.origin, 0):
+                by_key[l.key] = l
         jobs=[];funds=[]
         # Exclude leads already applied to or deliberately skipped, even if not alerted.
         for l in by_key.values():
             if self.store.handled(l):self.reject['application_already_handled']+=1;continue
-            result=score_job(l,self.profile['salaryTargetINRAnnual']) if l.kind=='job' else score_funding(l)
+            result = score_job(l, profile=self.profile, rates=self.rates) if l.kind == 'job' else score_funding(l)
+            if result.startswith("review_"):
+                l.review_reason = result.removeprefix("review_")
+                if l.score >= self.cfg.get("min_review_score", 48):
+                    self.review.append(l)
             self.store.save(l)
             if result!='ok':self.reject[result]+=1;continue
             threshold=self.cfg['min_job_score'] if l.kind=='job' else self.cfg['min_funding_score']
             if l.score<threshold:self.reject['low_score']+=1;continue
-            if self.store.seen(l):self.reject['already_alerted']+=1;continue
+            if (not self.jobs_only or not self.dry) and self.store.seen(l):self.reject['already_alerted']+=1;continue
             (jobs if l.kind=='job' else funds).append(l)
-        return sorted(jobs,key=lambda l:l.score,reverse=True),sorted(funds,key=lambda l:l.score,reverse=True)
+        return sorted(jobs, key=rank, reverse=True), sorted(funds, key=rank, reverse=True)
     async def corroborate(self,jobs,funds):
         # Split query allowance between two tracks; evidence stays explicitly unverified.
         cap=self.cfg['followup_queries'];half=cap//2
@@ -174,24 +246,53 @@ class Engine:
             return True
         except Exception as e:self.issue('Telegram',e);return False
     async def run(self):
-        await self.discover();self.add_boards(self.raw)
+        if self.cfg.get("convert_currency", True):
+            try:
+                self.rates = await exchange_rates(self.net, self.store)
+            except Exception as exc:
+                self.issue("Exchange rates", exc)
+        await self.discover()
+        self.add_boards(self.raw)
+        if self.jobs_only:
+            # Boards on cooldown are absent from Store.boards(). Retain their latest batch.
+            recent = self.store.db.execute(
+                "SELECT provider,slug FROM boards WHERE last_poll>=? ORDER BY last_poll DESC LIMIT ?",
+                (time.time() - 7200, self.cfg["max_board_checks"]))
+            for provider, slug in recent:
+                self.raw.extend(self.cached(f"ATS {provider}/{slug}"))
         # Reserve part of the watchlist budget for newly discovered boards after follow-up.
-        board_cap=self.cfg['max_board_checks'];await self.poll_boards(max(1,board_cap*2//3) if board_cap else 0)
+        board_cap = self.cfg["max_board_checks"]
+        first_pass = board_cap if self.jobs_only else min(board_cap, max(1, board_cap * 2 // 3))
+        await self.poll_boards(first_pass)
         jobs,funds=self.shortlist(self.raw)
-        await self.corroborate(jobs,funds)
+        if not self.jobs_only:
+            await self.corroborate(jobs,funds)
         before=len(self.raw)
-        if self.remaining()>max(120,self.cfg['ai_timeout_seconds']+30):
+        if not self.jobs_only and self.remaining()>max(120,self.cfg['ai_timeout_seconds']+30):
             await self.poll_boards(max(0,board_cap-self.stats['boards checked']))
         if len(self.raw)>before:
-            # Recheck only newly discovered postings; preserve prior research evidence and counters.
-            more_jobs,more_funds=self.shortlist(self.raw[before:])
+            # A direct posting supersedes an earlier snippet, even if it fails screening.
+            new_rows = self.raw[before:]
+            authoritative = {item.key for item in new_rows if item.origin == "ats"}
+            jobs = [item for item in jobs if item.key not in authoritative]
+            self.review = [item for item in self.review if item.key not in authoritative]
+            more_jobs,more_funds=self.shortlist(new_rows)
             def merged(first,second):
                 by_key={l.key:l for l in first}
                 for l in second:
                     old=by_key.get(l.key)
                     if old is None or (old.origin!='ats' and l.origin=='ats'):by_key[l.key]=l
-                return sorted(by_key.values(),key=lambda l:l.score,reverse=True)
+                return sorted(by_key.values(), key=rank, reverse=True)
             jobs,funds=merged(jobs,more_jobs),merged(funds,more_funds)
+        distinct = {}
+        for job in jobs:
+            distinct.setdefault(job.fingerprint, job)
+        self.jobs = jobs = list(distinct.values())
+        review = {}
+        for lead in sorted(self.review, key=lambda item: item.score, reverse=True):
+            if lead.fingerprint not in distinct:
+                review.setdefault(lead.fingerprint, lead)
+        self.review = list(review.values())
         picks=[];company_counts=Counter();fingerprints=set();used=Counter()
         for group,kind,cap in [(jobs,'job',self.cfg['daily_job_alerts']),(funds,'funding',self.cfg['daily_funding_alerts'])]:
             allowed=max(0,cap-self.store.count(kind))
@@ -203,16 +304,21 @@ class Engine:
                 fingerprints.add(l.fingerprint);used[kind]+=1
                 if company:company_counts[company]+=1
                 picks.append(l)
-        if self.cfg['ai_enabled']:
+        if not self.jobs_only and self.cfg['ai_enabled']:
             for l in picks[:self.cfg['max_ai_reviews']]:
                 if self.remaining()<self.cfg['ai_timeout_seconds']+20:break
                 if not await self.analyze(l) and len([e for e in self.errors if e.startswith('Ollama:')])>=2:break
         sent=0
-        for l in picks:
-            if await self.send(lead_message(l,self.profile)):
-                self.store.delivered(l);sent+=1
+        if not self.dry:
+            for lead in picks:
+                if await self.send(lead_message(lead, self.profile)):
+                    self.store.delivered(lead)
+                    sent += 1
         report={'raw_records':len(self.raw),'qualified_jobs':len(jobs),'qualified_startups':len(funds),'selected':len(picks),'delivered':sent,'sources':dict(self.stats),'rejected':dict(self.reject),'watchlist':self.store.db.execute('SELECT count(*) FROM boards').fetchone()[0],'paid_api_calls':0,'runtime_seconds':round(time.monotonic()-self.started,1),'warnings':self.errors}
-        self.store.report(self.wall,report)
+        report["review_count"] = len(self.review)
+        report["fx_date"] = self.store.get("daily_fx", {}).get("date") if self.rates else None
         message='JOB RADAR PYTHON • Research report\n'+f'Scanned {report["raw_records"]} | Jobs {len(jobs)} | Startup signals {len(funds)} | Alerts {sent}\n'+f'Boards: {report["watchlist"]} | Paid API calls: 0 | Runtime: {report["runtime_seconds"]}s\n'+ '\n'.join(f'{k}: {v}' for k,v in self.stats.items())+'\nRejected: '+', '.join(f'{k} {v}' for k,v in self.reject.items())
         if self.errors:message+='\nWarnings:\n'+'\n'.join(self.errors[:8])
-        await self.send(message[:3900]);return report
+        report["report_delivered"] = None if self.dry else await self.send(message[:3900])
+        self.store.report(self.wall, report)
+        return report

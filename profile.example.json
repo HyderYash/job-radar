@@ -34,7 +34,12 @@
     "FastAPI",
     "WebSockets",
     "ElevenLabs",
-    "Stripe"
+    "Stripe",
+    "Express",
+    "MySQL",
+    "LLM",
+    "OAuth",
+    "CI/CD"
   ],
   "experience": [
     "Describe a project relevant to your target roles."
@@ -48,6 +53,13 @@
     "Full Stack Engineer",
     "Founding Engineer",
     "Software Engineer",
-    "Engineering Intern"
-  ]
+    "Engineering Intern",
+    "Frontend Engineer",
+    "Software Developer",
+    "Full Stack Developer",
+    "Software Engineering Intern",
+    "Backend Developer"
+  ],
+  "internshipMinimumINRMonthly": 50000,
+  "graduationYear": 2029
 }

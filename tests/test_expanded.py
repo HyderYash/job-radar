@@ -31,7 +31,7 @@ class ExpandedTests(unittest.TestCase):
     def test_handled(self):
         s=Store(':memory:');l=Lead('Engineer','https://example.com/a','test');s.save(l);self.assertFalse(s.handled(l));s.db.execute('INSERT INTO applications VALUES(?,?,?,?)',(l.key,'applied','',time.time()));self.assertTrue(s.handled(l))
     def test_no_perfect_unknown(self):
-        l=Lead('Founding AI Engineer','https://example.com/a','x',description='Python FastAPI TypeScript Next.js RAG OpenAI PostgreSQL',location='India',posted=NOW);self.assertEqual(score_job(l),'ok');self.assertLessEqual(l.score,84)
+        l=Lead('Founding AI Engineer','https://example.com/a','x',description='Python FastAPI TypeScript Next.js RAG OpenAI PostgreSQL',location='India',posted=NOW);self.assertEqual(score_job(l),'review_pay');self.assertLessEqual(l.score,84)
     def test_funding_amount(self):
         l=Lead('Acme AI lands $2 million','https://example.com/a','x',description='AI developer tools',kind='funding',posted=NOW);self.assertEqual(score_funding(l),'ok');self.assertTrue(l.funding_status.startswith('reported'))
     def test_funding_roundup(self):
@@ -54,7 +54,7 @@ class AsyncExpanded(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
             n=Network(c);self.assertEqual(len(await github_hiring(n)),2);self.assertEqual(len(await hn_signals(n,'funding')),1)
     async def test_expanded_discovery_and_fallback(self):
-        cfg=json.loads((ROOT/'config.example.json').read_text());cfg.update(search_queries_per_track=1,followup_queries=0,max_board_checks=0,ai_enabled=False,disabled_sources=['Hacker News','Hacker News / hiring stories','Hacker News / Launch HN','GitHub public issues','Jobicy','Remote OK','Arbeitnow','We Work Remotely','Remotive','Himalayas']);s=Store(':memory:');calls=[]
+        cfg=json.loads((ROOT/'config.example.json').read_text());cfg.update(seed_boards=[],remote_queries=[],search_queries_per_track=1,followup_queries=0,max_board_checks=0,ai_enabled=False,disabled_sources=['Y Combinator','Hacker News','Hacker News / hiring stories','Hacker News / Launch HN','GitHub public issues','Jobicy','Remote OK','Arbeitnow','We Work Remotely','Remotive','Himalayas']);s=Store(':memory:');calls=[]
         def handler(r):
             calls.append(r)
             if r.url.port==8088:return httpx.Response(200,json={'results':[] if r.url.params.get('time_range') else [{'title':'AI Engineer India','url':'https://example.com/other','content':'Hiring Python TypeScript Next.js remote in India'}]})

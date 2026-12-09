@@ -60,7 +60,7 @@ class TestStore(unittest.TestCase):
 
 class TestIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_engine(self):
-        cfg=json.loads((ROOT/'config.example.json').read_text());cfg.update(expanded_sources=False,search_queries_per_track=1,followup_queries=2,max_ai_reviews=2,seed_boards=['https://jobs.ashbyhq.com/acme']);profile=json.loads((ROOT/'profile.example.json').read_text());store=Store(':memory:');sent=[]
+        cfg=json.loads((ROOT/'config.example.json').read_text());cfg.update(convert_currency=False,expanded_sources=False,search_queries_per_track=1,followup_queries=2,max_ai_reviews=2,seed_boards=['https://jobs.ashbyhq.com/acme']);profile=json.loads((ROOT/'profile.example.json').read_text());store=Store(':memory:');sent=[]
         def handler(req):
             u=str(req.url); host=req.url.host
             if host=='jobicy.com':return httpx.Response(200,json={'jobs':[{'jobTitle':'Founding AI Engineer','url':'https://jobicy.com/jobs/123','companyName':'Startup A','jobDescription':'Python FastAPI TypeScript Next.js RAG remote in India','jobGeo':'India','salaryMin':2000000,'salaryMax':2500000,'salaryCurrency':'INR','salaryPeriod':'annual','pubDate':NOW}]})
@@ -72,7 +72,7 @@ class TestIntegration(unittest.IsolatedAsyncioTestCase):
             if host=='hn.algolia.com':
                 if '/items/' in u:return httpx.Response(200,json={'children':[{'id':23,'text':'Acme | Backend Engineer | India<p>Python FastAPI Next.js PostgreSQL. Remote in India.','created_at':NOW}]})
                 return httpx.Response(200,json={'hits':[{'title':'Ask HN: Who is hiring?','objectID':'123'}]})
-            if host=='api.ashbyhq.com':return httpx.Response(200,json={'jobs':[{'title':'Founding AI Engineer','jobUrl':'https://jobs.ashbyhq.com/acme/abc','descriptionPlain':'Python FastAPI TypeScript RAG remote in India','location':'India','publishedAt':NOW}]})
+            if host=='api.ashbyhq.com':return httpx.Response(200,json={'jobs':[{'title':'Founding AI Engineer','jobUrl':'https://jobs.ashbyhq.com/acme/abc','descriptionPlain':'Python FastAPI TypeScript RAG remote in India. Salary: INR 21 LPA','location':'India','publishedAt':NOW}]})
             if req.url.port==8088:return httpx.Response(200,json={'results':[{'url':'https://news.example/seed','title':'AI startup raises seed funding in India','content':'Hiring founding engineer','publishedDate':NOW}]})
             if req.url.port==11434:return httpx.Response(200,json={'message':{'content':'{"assessment":"Relevant Python experience", "gap":"Verify eligibility"}'}})
             if host=='api.telegram.org':sent.append(json.loads(req.content));return httpx.Response(200,json={'ok':True})
