@@ -1,0 +1,106 @@
+import re
+from datetime import datetime, timezone
+
+SKILLS={
+ 'TypeScript':r'typescript','JavaScript':r'javascript','Python':r'python','SQL':r'sql','Node.js':r'node(?:\.js|js| js)','Fastify':r'fastify','FastAPI':r'fastapi','REST':r'rest(?:ful)? api[s]?','Prisma':r'prisma','PostgreSQL':r'postgres(?:ql)?','MongoDB':r'mongodb','Redis':r'redis','OpenAI API':r'openai','Anthropic API':r'anthropic','embeddings':r'embeddings?','Chroma':r'chroma(?:db)?','RAG':r'rag|retrieval.augmented generation','React':r'react(?:\.js|js)?','Next.js':r'next(?:\.js|js| js)','Tailwind':r'tailwind','Docker':r'docker','GitHub Actions':r'github actions','Jest':r'jest','Vercel':r'vercel','AWS':r'aws','WebSockets':r'websockets?','ElevenLabs':r'elevenlabs','Stripe':r'stripe','LLM':r'llms?|large language models?'
+}
+def has(pattern,t):return bool(re.search(r'(?<![\w])(?:'+pattern+r')(?![\w])',t,re.I))
+def scam_flags(t):
+    patterns={
+      'upfront payment request':r'(?:pay|deposit|send|transfer)\s+(?:an?\s+|the\s+|a refundable\s+)?(?:upfront|registration|processing|security|application|training|equipment|joining)\s+(?:fee|deposit|payment)|(?:registration|training|equipment|application|joining) fee\s+(?:required|mandatory|must be paid)',
+      'credential request':r'(?:send|provide|share|submit)\s+(?:us\s+)?(?:your\s+)?(?:otp|bank password|bank login|seed phrase|private key)',
+      'task or recharge scheme':r'(?:recharge|deposit funds|crypto deposit)\s+(?:to|before)\s+(?:unlock|start|receive|complete|withdraw)|(?:paid tasks|task commission).{0,40}(?:deposit|recharge)',
+      'financial transfer request':r'(?:use your bank account|receive and forward money|buy gift cards|cash a check and send)',
+      'closed vacancy':r'(?:position|job|vacancy|applications) (?:is |are |has been )?(?:closed|no longer accepting|filled)|no longer hiring for this role',
+    }
+    # Avoid rejecting an employer merely for warning applicants about scams.
+    t=re.sub(r'(?:never|do not|don.t|will not|won.t)\s+(?:ask you to\s+)?(?:pay|send|provide|share|charge)[^.!?;]{0,120}', '',t,flags=re.I)
+    return [name for name,p in patterns.items() if re.search(p,t,re.I)]
+
+def age_days(posted):
+    try:return (datetime.now(timezone.utc)-datetime.fromisoformat(posted)).total_seconds()/86400
+    except (ValueError,TypeError):return None
+
+def eligibility(l):
+    loc=l.location.lower();desc=l.description.lower(); t=loc+' '+desc
+    # Explicit restriction overrides general worldwide marketing text.
+    excluded=r'\b(?:us|u\.s\.|usa|united states|canada|uk|united kingdom|eu|europe|australia|germany)\s*(?:only|candidates only|residents only)|\b(?:only|must (?:be based|reside|live))\s+(?:in\s+)?(?:the\s+)?(?:us|usa|united states|canada|uk|europe|eu|germany)\b|\b(?:us|united states|canadian|uk)\s+work authorization required|\bnot (?:open|available) to (?:candidates (?:in|from) )?india\b'
+    if re.search(excluded,t):return 'restricted'
+    if has('onsite|on.site|hybrid',loc) and not has('india|pune|bengaluru|bangalore|mumbai|delhi|hyderabad',loc):return 'restricted'
+    if has('india|pune|bengaluru|bangalore|mumbai|delhi|hyderabad|chennai',loc) or re.search(r'\b(?:remote|based|candidates|hiring)\s+(?:in|from|within)\s+india\b|\bindia\s+(?:remote|only)\b',desc):return 'India listed; confirm terms'
+    if has('worldwide|anywhere|global remote|remote worldwide',loc) or re.search(r'\bremote (?:from )?(?:anywhere|worldwide)\b',desc):return 'worldwide stated; confirm India'
+    if loc and re.fullmatch(r'(?:remote\s*[-:|,]?\s*)?(?:united states|usa|us|canada|europe|eu|uk|united kingdom|germany|australia)(?:\s*\(remote\))?',loc.strip()):return 'restricted'
+    if re.search(r'\b(?:montreal|toronto|san francisco|new york|london)\s*(?:based|preferred)\b|\b(?:canada|canadian|us) candidates preferred\b',t):return 'location preference; verify'
+    if has('remote|distributed',t):return 'remote stated; country unknown'
+    return 'unknown'
+
+def salary_status(l,target):
+    # Only explicit INR annual amounts can be compared without FX guesses. Other pay stays visible.
+    s=l.salary.lower().replace(',','');
+    if not s:
+        # Preserve explicit salary phrase only, not an unrelated funding number.
+        m=re.search(r'(?:salary|compensation|pay)\s*[:–-]?\s*((?:₹|inr|rs\.?|\$|usd|€|eur|£|gbp)\s*\d[\d.,]*(?:\s*(?:k|lakh|lpa|lac))?(?:\s*[-–]\s*(?:₹|inr|rs\.?|\$|usd)?\s*\d[\d.,]*(?:\s*(?:k|lakh|lpa|lac))?)?(?:\s*(?:per year|annually|/year|per month|/month|per hour|/hr|lpa))?)',l.description,re.I)
+        if m:l.salary=m.group(1);s=l.salary.lower().replace(',','')
+    if not s:return 'unknown',0
+    if not (has('inr|rs|lpa|lakh|lac',s) or '₹' in s):return 'stated; currency/period/India applicability needs review',4
+    vals=[float(x) for x in re.findall(r'\d+(?:\.\d+)?',s)]
+    if not vals:return 'stated; needs review',4
+    scale=100000 if has('lpa|lakh|lac',s) else (1000 if re.search(r'\d\s*k\b',s) else 1)
+    if re.search(r'per month|/month|monthly|/mo\b',s):scale*=12
+    elif not has('lpa|annual|annually|year|yearly|per annum',s):return 'stated; pay period unknown',4
+    lo,hi=min(vals)*scale,max(vals)*scale
+    if hi<target:return 'below target (stated INR)',0
+    if lo>=target:return 'meets target (stated INR)',20
+    return 'range overlaps target (stated INR)',10
+
+def score_job(l,target=1800000):
+    l.flags=scam_flags(l.title+' '+l.description);l.reasons=[];l.score=0
+    title=l.title.lower(); alltext=title+' '+l.description; l.skills=[k for k,p in SKILLS.items() if has(p,alltext)]
+    if l.flags:return 'scam_or_closed'
+    if has('staff|principal|senior|sr|director|architect|head of engineering|engineering manager|vice president|vp|distinguished|tech lead',title):return 'senior'
+    if re.search(r'\b(?:minimum|at least|required|must have)\s*(?:of\s*)?(?:[5-9]|1[0-9])\+?\s*years|\b(?:[5-9]|1[0-9])\+\s*years (?:of )?(?:professional|commercial|software|engineering|experience)',l.description,re.I):return 'senior'
+    if re.search(r'\b(?:c\+\+|golang|go engineer|kubernetes|ceph|distributed storage|embedded|automotive|industrial architecture|observability|identity management|ios|android|sap|salesforce|devops|site reliability|sre|firmware|hardware|security engineer|data scientist)\b',title,re.I) or 'c++' in title:return 'unrelated'
+    if not has('engineer|developer|programmer|full.stack|backend|back.end|front.end|frontend|software|intern|technical co.founder',title):return 'unrelated'
+    if re.search(r'\b(?:seeking work|looking for (?:a job|work)|available for hire|hire me|who wants to be hired|jobs in|jobs near|jobs hiring near|job board|job listings|job openings in)\b',title):return 'unrelated'
+    if l.origin=='search' and not re.search(r'\b(?:hiring|apply|join|looking for|vacancy|opening|job|engineer)\b',alltext,re.I):return 'unrelated'
+    if l.origin in ('search','forum','rss') and re.search(r'\b(?:interview questions|salary guide|how to become|job search tips|course|bootcamp|resume template|hiring trends|jobs roundup)\b',title,re.I):return 'unrelated'
+    if not l.skills and not has('ai|llm|full.stack|backend|node|typescript|python|automation',title):return 'unrelated'
+    l.eligibility=eligibility(l)
+    if l.eligibility=='restricted':return 'location'
+    l.pay_status,pay=salary_status(l,target)
+    if l.pay_status.startswith('below target') and not has('founding|first engineer|intern',title):return 'low_salary'
+    tech=min(30,5*len(l.skills));
+    if has('ai|llm|rag|full.stack|backend|typescript|node|python',title):tech=min(30,tech+8)
+    geo={'India listed; confirm terms':25,'worldwide stated; confirm India':18,'remote stated; country unknown':8,'location preference; verify':4}.get(l.eligibility,0)
+    founding=15 if has('founding|first engineer|first engineering hire|early engineering',title) else (8 if has('pre.seed|seed.stage|early.stage startup',alltext) else 2)
+    exp=10 if has('junior|early.career|entry.level|graduate|intern|associate|founding',title) else 5
+    age=age_days(l.posted);fresh=5 if age is not None and 0<=age<=7 else (3 if age is not None and age<=30 else 0)
+    if age is not None and age>60:return 'stale'
+    # Bonus for first-party or direct feeds over a snippet only; max 100.
+    quality=10 if l.origin=='ats' else (8 if l.origin=='feed' else (5 if l.origin in ('forum','rss') else 0))
+    l.score=min(100,tech+geo+pay+founding+exp+fresh+quality)
+    if l.origin=='search':l.score=min(74,l.score);l.reasons.append('Public search snippet; original vacancy not verified')
+    if l.origin=='forum':l.score=min(84,l.score);l.reasons.append('Public forum post; recruiter identity unverified')
+    if l.eligibility=='unknown':l.score=min(64,l.score)
+    if l.pay_status=='unknown':l.score=min(84,l.score)
+    if l.pay_status=='unknown':l.reasons.append('Salary not disclosed')
+    l.reasons.extend([f'Skills: {", ".join(l.skills) or "title match only"}',l.eligibility,l.pay_status])
+    return 'ok'
+
+def score_funding(l):
+    t=l.title+' '+l.description;l.flags=scam_flags(t);l.score=0
+    if l.flags:return 'scam_or_closed'
+    if not has('ai|artificial intelligence|llm|agentic|automation|developer tools|saas|machine learning|generative',t):return 'unrelated'
+    if re.search(r'\b(?:how to raise|funding guide|top \d+|funding trends|list of startups|fundraising tips|fundraising guide|funding round.up|funding roundup|funding activity|venture capital fund|new fund|fund of funds|funding report)\b',l.title,re.I):return 'unrelated'
+    if has('raising|fundraising|seeking funding|seeking investment|plans to raise|looking to raise',t):l.funding_status='fundraising signal; not secured';base=28
+    elif re.search(r'\b(?:raises?|raised|secured|secures?|closes?|closed|announces?|announced|lands?|bags?|nabs?)\b.{0,100}\b(?:funding|round|investment|pre.seed|seed|series a)\b|\b(?:pre.seed|seed|series a)\b.{0,70}\b(?:raised|closed|funding round)\b|\b(?:raises?|raised|secures?|secured|lands?|bags?)\s+(?:[$€£₹]|USD |INR |EUR )\s*\d',t,re.I):l.funding_status='reported funding; verify primary announcement';base=43
+    elif has('accelerator|cohort|demo day|yc batch',t):l.funding_status='accelerator signal; funding unknown';base=28
+    elif has('launch|launched|launches|mvp|founding engineer|first engineer|stealth|launch hn',t):l.funding_status='product or hiring signal; funding unknown';base=25
+    else:return 'unrelated'
+    age=age_days(l.posted)
+    if age is not None and age>120:return 'stale'
+    l.score=base+(12 if has('pre.seed|seed round|seed funding|accelerator',t) else 0)+(10 if has('hiring|founding engineer|engineering team|first engineer',t) else 0)+(10 if has('india|remote|worldwide',t) else 0)+(8 if age is not None and 0<=age<=90 else 0)
+    # News publication date isn't necessarily the funding close date. Unknown dates remain visible.
+    if age is None:l.score=min(60,l.score)
+    l.reasons=[l.funding_status,'No vacancy or future funding guaranteed','Announcement date unknown' if age is None else f'Search result date: {l.posted[:10]}']
+    return 'ok'

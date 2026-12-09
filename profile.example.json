@@ -1,0 +1,53 @@
+{
+  "name": "Your name",
+  "base": "India",
+  "availability": "Enter availability",
+  "salaryTargetINRAnnual": 1800000,
+  "portfolio": "https://example.com",
+  "linkedin": "",
+  "skills": [
+    "TypeScript",
+    "JavaScript",
+    "Python",
+    "SQL",
+    "Node.js",
+    "Fastify",
+    "REST",
+    "Prisma",
+    "PostgreSQL",
+    "MongoDB",
+    "Redis",
+    "OpenAI API",
+    "Anthropic API",
+    "structured outputs",
+    "embeddings",
+    "Chroma",
+    "RAG",
+    "React",
+    "Next.js",
+    "Tailwind",
+    "Docker",
+    "GitHub Actions",
+    "Jest",
+    "Vercel",
+    "AWS",
+    "FastAPI",
+    "WebSockets",
+    "ElevenLabs",
+    "Stripe"
+  ],
+  "experience": [
+    "Describe a project relevant to your target roles."
+  ],
+  "target": [
+    "Applied AI Engineer",
+    "AI Product Engineer",
+    "LLM Engineer",
+    "AI Automation Engineer",
+    "Backend Engineer",
+    "Full Stack Engineer",
+    "Founding Engineer",
+    "Software Engineer",
+    "Engineering Intern"
+  ]
+}
