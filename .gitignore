@@ -1,0 +1,16 @@
+.env
+.venv/
+data/
+logs/
+__pycache__/
+*.pyc
+
+/config.json
+/profile.json
+*.sqlite3*
+*.db
+*.log
+.env.*
+!.env.example
+.DS_Store
+.pytest_cache/
