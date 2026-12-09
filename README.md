@@ -94,8 +94,3 @@ The included test suite uses local fixtures and HTTP mock transport. No actual T
 ### 1.1 release notes
 
 36 offline tests pass (21 retained, 15 new). New tests exercise RSS/Atom, unsafe XML rejection, source-family balancing, Workable/SmartRecruiters, HN/GitHub, fallback search, cursor handling, watchlist limits, funding roundup filtering and application status suppression. The expanded integration test uses simulated HTTP responses. Existing database schema is compatible. No true independent funding/company verification or universal original-page crawling is claimed.
-
-
-### 1.1.1 Telegram presentation update
-
-Job and startup cards use escaped Telegram HTML, concise deterministic facts, and labelled source links. Generic outreach and local model prose are omitted from alerts; local AI analysis is still saved when enabled. The research summary shows shortlist counts, deliveries, duration, boards, search results and warning counts. Full source counts, rejection details and warning text remain available through `main.py status` and local logs. A zero-result discovery cycle is called out explicitly. This presentation update does not fix upstream search outages or ATS redirects. Review original vacancy and funding evidence before contacting anyone.
