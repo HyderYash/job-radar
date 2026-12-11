@@ -68,7 +68,7 @@ Once a real scan works:
 bash install_schedule.sh
 ```
 
-A user LaunchAgent runs at 00:07, 02:07, ... 22:07 **in the Mac's local timezone**. Set macOS timezone to Asia/Kolkata if you want IST. Enable Docker Desktop and Ollama as login items, keep the Mac logged in and awake (System Settings > Energy). The LaunchAgent does not start Docker or Ollama itself. Automatic login is not required; after reboot, log in. Stop with `bash stop_schedule.sh`. To check scheduler use `launchctl print gui/$(id -u)/com.local.jobradar`. A file lock prevents concurrent scans. 
+A user LaunchAgent runs every hour at minute 07 (00:07, 01:07, ... 23:07) **in the Mac's local timezone**. Set macOS timezone to Asia/Kolkata if you want IST. Enable Docker Desktop and Ollama as login items, keep the Mac logged in and awake (System Settings > Energy). The LaunchAgent does not start Docker or Ollama itself. Automatic login is not required; after reboot, log in. Re-run `bash install_schedule.sh` after updating to replace the installed schedule. To trigger the loaded agent immediately, run `launchctl kickstart gui/$(id -u)/com.local.jobradar` (without `-k`, so an active scan is not interrupted). Source-specific cooldowns still apply; hourly execution does not imply hourly network polling of every feed. Stop with `bash stop_schedule.sh`. To check scheduler use `launchctl print gui/$(id -u)/com.local.jobradar`. A file lock prevents concurrent scans. 
 
 ## CLI
 
