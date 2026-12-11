@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import utils.transport
+import utils.session
 import argparse, asyncio, csv, fcntl, json, logging, os, sys, time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path

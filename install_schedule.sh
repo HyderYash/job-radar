@@ -9,9 +9,12 @@ PLIST="$HOME/Library/LaunchAgents/com.local.jobradar.plist"
 import plistlib,sys
 from pathlib import Path
 root=Path(sys.argv[1]);dest=sys.argv[2]
-obj={'Label':'com.local.jobradar','ProgramArguments':[str(root/'.venv/bin/python'),str(root/'main.py'),'scan'],'WorkingDirectory':str(root),'StartCalendarInterval':[{'Hour':h,'Minute':7} for h in range(0,24,2)],'StandardOutPath':str(root/'logs/launchd.out.log'),'StandardErrorPath':str(root/'logs/launchd.err.log'),'RunAtLoad':False,'ProcessType':'Background'}
+obj={'Label':'com.local.jobradar','ProgramArguments':[str(root/'.venv/bin/python'),str(root/'main.py'),'scan'],'WorkingDirectory':str(root),'StartCalendarInterval':{'Minute':7},'StandardOutPath':str(root/'logs/launchd.out.log'),'StandardErrorPath':str(root/'logs/launchd.err.log'),'RunAtLoad':False,'ProcessType':'Background','EnvironmentVariables':{'PYTHONUNBUFFERED':'1'}}
 with open(dest,'wb') as f:plistlib.dump(obj,f)
 PY
+plutil -lint "$PLIST"
 launchctl bootout "gui/$(id -u)/com.local.jobradar" 2>/dev/null || true
+launchctl enable "gui/$(id -u)/com.local.jobradar"
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
-echo 'Scheduled every two hours at :07, in Mac local timezone. Keep Mac awake and services running.'
+launchctl print "gui/$(id -u)/com.local.jobradar" >/dev/null
+echo 'Scheduled every hour at :07, in Mac local timezone. Keep Mac awake and services running.'
