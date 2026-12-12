@@ -59,6 +59,21 @@ class MailTests(unittest.TestCase):
         self.assertIn(lead.url, body)
 
 
+    def test_empty_digest_distinguishes_no_records_from_no_matches(self):
+        summary = dict(started=1797059220, raw_records=100, qualified_jobs=0,
+                       qualified_startups=0, review_count=4, already_alerted=2,
+                       boards_checked=10, runtime_seconds=32.1, warnings=["private-url"])
+        subject, body = digest([], summary)
+        self.assertIn("0 new jobs", subject)
+        self.assertIn("No new qualifying job alerts", body)
+        self.assertIn("Needs review: 4", body)
+        self.assertIn("IST", body)
+        self.assertNotIn("private-url", body)
+        subject, body = digest([], dict(summary, raw_records=0))
+        self.assertIn("No records collected", subject)
+        self.assertIn("does not prove there are no jobs", body)
+
+
 class EmailEngineTests(unittest.IsolatedAsyncioTestCase):
     async def cycle(self, leads, failure=False):
         cfg = json.loads((ROOT/"config.example.json").read_text())
@@ -89,7 +104,13 @@ class EmailEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(report["report_delivered"])
         self.assertNotIn("secret", str(report["warnings"]))
 
-    async def test_empty_cycle_silent(self):
+    async def test_empty_cycle_sends_status(self):
         report, calls, count = await self.cycle([])
-        self.assertEqual((calls, count), (0, 0))
-        self.assertIsNone(report["report_delivered"])
+        self.assertEqual((calls, count), (1, 0))
+        self.assertTrue(report["report_delivered"])
+        self.assertEqual(report["delivered"], 0)
+
+    async def test_empty_cycle_email_failure_is_recorded(self):
+        report, calls, count = await self.cycle([], True)
+        self.assertEqual((calls, count), (1, 0))
+        self.assertFalse(report["report_delivered"])

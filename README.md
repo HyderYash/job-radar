@@ -167,9 +167,12 @@ configuration fails closed rather than falling back to Telegram. Existing Telegr
 settings remain unused while email mode is enabled. Gmail SMTP uses TLS and
 requires no paid API. Google may restrict app-password availability by account.
 
-Hourly scans send one digest only when there are new qualifying opportunities;
-startup signals are separately labeled. No empty research-report emails. Previous
-delivery history remains intact. Successful SMTP acceptance marks the included
+Hourly scans send one status digest after every completed live scan, even if there
+are zero qualifying opportunities. The digest includes IST scan timestamps, record
+and review counts, and a warning indicator. A zero-record scan is distinguished
+from a scan with no qualifying jobs. Startup signals are separately labeled.
+Previous delivery history remains intact. Dry runs do not send email. A scan that
+never starts or crashes before generating a report cannot send its status digest. Successful SMTP acceptance marks the included
 leads delivered; inbox placement is not guaranteed. Failed sends stay undelivered.
 Run `main.py jobs --email` for a manual job-only discovery with email delivery.
 The existing schedule needs no reinstall. The email change does not add live
