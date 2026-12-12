@@ -5,6 +5,7 @@ from .models import Lead,text,url_clean
 from .sources import FEEDS, JOB_QUERIES,FUNDING_QUERIES,parse_feed,hn_jobs,search_leads,discover_board,board_jobs
 from .scoring import score_job,score_funding
 from .net import Network
+from .mail import digest, send_mail, error_label
 from .pay import exchange_rates
 from .yc import yc_jobs
 from .expanded import RSS_FEEDS, parse_rss, hn_signals, github_hiring
@@ -237,6 +238,8 @@ class Engine:
             self.stats['AI reviewed']+=1;self.store.save(l);return True
         except Exception as e:self.issue('Ollama',e);return False
     async def send(self,message):
+        if self.cfg.get('_email') is not None:
+            return False  # Email-only mode never calls Telegram.
         if self.dry or not self.token:
             log.info('DRY / Telegram disabled: %s',message);return False
         try:
@@ -309,7 +312,21 @@ class Engine:
                 if self.remaining()<self.cfg['ai_timeout_seconds']+20:break
                 if not await self.analyze(l) and len([e for e in self.errors if e.startswith('Ollama:')])>=2:break
         sent=0
-        if not self.dry:
+        email = self.cfg.get('_email')
+        email_ok = None
+        if not self.dry and email is not None and picks:
+            try:
+                subject, body = digest(picks)
+                await asyncio.to_thread(send_mail, email, subject, body)
+                email_ok = True
+            except Exception as exc:
+                email_ok = False
+                self.issue('Email delivery', error_label(exc))
+            if email_ok:
+                for lead in picks:
+                    self.store.delivered(lead)
+                    sent += 1
+        elif not self.dry and email is None:
             for lead in picks:
                 if await self.send(lead_message(lead, self.profile)):
                     self.store.delivered(lead)
@@ -319,6 +336,11 @@ class Engine:
         report["fx_date"] = self.store.get("daily_fx", {}).get("date") if self.rates else None
         message='JOB RADAR PYTHON • Research report\n'+f'Scanned {report["raw_records"]} | Jobs {len(jobs)} | Startup signals {len(funds)} | Alerts {sent}\n'+f'Boards: {report["watchlist"]} | Paid API calls: 0 | Runtime: {report["runtime_seconds"]}s\n'+ '\n'.join(f'{k}: {v}' for k,v in self.stats.items())+'\nRejected: '+', '.join(f'{k} {v}' for k,v in self.reject.items())
         if self.errors:message+='\nWarnings:\n'+'\n'.join(self.errors[:8])
-        report["report_delivered"] = None if self.dry else await self.send(message[:3900])
+        if email is not None:
+            # One digest for new opportunities; empty scans remain local.
+            report["notification_channel"] = "email"
+            report["report_delivered"] = email_ok
+        else:
+            report["report_delivered"] = None if self.dry else await self.send(message[:3900])
         self.store.report(self.wall, report)
         return report

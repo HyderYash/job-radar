@@ -147,3 +147,30 @@ verify vacancy liveness, contact employers, send messages, or submit application
 Cached observations are not proof a job is open. Review the original posting first.
 Use the existing mark command to record actual outcomes. Personal output stays in data/.
 No changes to scheduling, the production scan, or notification formats are required.
+
+
+## Gmail-only notifications (optional)
+
+On a trusted Mac, enable Google 2-Step Verification, create an app password at
+https://myaccount.google.com/apppasswords, then run:
+
+```bash
+.venv/bin/python setup_email.py --recipient YOUR_GMAIL_ADDRESS
+.venv/bin/python main.py email-test
+```
+
+The sender defaults to the recipient (or specify another personal Gmail address
+you control using --sender). The password is entered interactively, never passed
+on the command line. Setup sends a test email before saving the configuration.
+The private, ignored .env.email file selects email-only mode. Invalid email
+configuration fails closed rather than falling back to Telegram. Existing Telegram
+settings remain unused while email mode is enabled. Gmail SMTP uses TLS and
+requires no paid API. Google may restrict app-password availability by account.
+
+Hourly scans send one digest only when there are new qualifying opportunities;
+startup signals are separately labeled. No empty research-report emails. Previous
+delivery history remains intact. Successful SMTP acceptance marks the included
+leads delivered; inbox placement is not guaranteed. Failed sends stay undelivered.
+Run `main.py jobs --email` for a manual job-only discovery with email delivery.
+The existing schedule needs no reinstall. The email change does not add live
+vacancy verification or change the salary/fit filters. No emails go to employers.

@@ -8,6 +8,7 @@ from radar.report import write_report
 from radar.engine import Engine
 from radar.sources import FEEDS, parse_feed, hn_jobs
 from radar.net import Network
+from radar.mail import load_settings, send_mail, error_label
 from radar.expanded import RSS_FEEDS, parse_rss, hn_signals, github_hiring
 
 ROOT=Path(__file__).resolve().parent
@@ -21,6 +22,7 @@ def settings():
         return defaults
 
     cfg, profile = read("config"), read("profile")
+    cfg["_email"] = load_settings(ROOT)
     token=os.environ.get('TELEGRAM_BOT_TOKEN','')
     path=ROOT/'.env'
     if path.exists():
@@ -62,7 +64,10 @@ async def doctor(cfg,profile,token):
             for n,k in [('Hacker News / Launch HN','funding'),('Hacker News / hiring stories','job')]:
                 if n not in disabled:tasks.append(probe(n,lambda k=k:hn_extra(k)))
             if 'GitHub public issues' not in disabled:tasks.append(probe('GitHub public issues',gh))
-        results=await asyncio.gather(*tasks,probe('SearXNG',search),probe('Ollama',ollama),probe('Telegram',telegram))
+        async def email_config():
+            return 'local Gmail credentials configured; run email-test to check delivery'
+        channel = probe('Email', email_config) if cfg.get('_email') is not None else probe('Telegram', telegram)
+        results=await asyncio.gather(*tasks,probe('SearXNG',search),probe('Ollama',ollama),channel)
         return 0 if all(results) else 1
 
 def scan_exit_code(report):
@@ -76,13 +81,28 @@ def scan_exit_code(report):
 async def execute(args,cfg,profile,token,store):
     async with client() as c:
         jobs_only = args.command == "jobs"
-        dry = not args.telegram if jobs_only else getattr(args, "dry_run", False)
+        email = cfg.get("_email")
+        if jobs_only and getattr(args, "email", False) and email is None:
+            print("Run setup_email.py first.");return 1
+        if jobs_only and getattr(args, "telegram", False) and email is not None:
+            print("Email-only mode is active; use --email instead.");return 1
+        dry = not (args.telegram or getattr(args, "email", False)) if jobs_only else getattr(args, "dry_run", False)
         engine = Engine(store, c, cfg, profile, token, dry=dry, jobs_only=jobs_only)
+        if args.command=='email-test':
+            if email is None:
+                print('Run setup_email.py first.');return 1
+            try:
+                await asyncio.to_thread(send_mail, email, 'JOB RADAR | Email delivery test', 'Your Gmail notification channel is working.')
+            except Exception as exc:
+                print('FAIL: ' + error_label(exc));return 1
+            print('PASS: accepted by Gmail');return 0
         if args.command=='telegram-test':
+            if email is not None:
+                print('Email-only mode is active; use email-test.');return 1
             if not token:print('No bot token. Run ./setup.sh or edit .env.');return 1
             ok=await engine.send('JOB RADAR PYTHON ONLINE — Telegram test');print('PASS: delivered' if ok else 'FAIL: not delivered');return 0 if ok else 1
         if getattr(args, 'no_ai', False):cfg['ai_enabled']=False
-        if not dry and (not token or not str(cfg.get("telegram_chat_id", "")).lstrip("-").isdigit()):
+        if not dry and email is None and (not token or not str(cfg.get("telegram_chat_id", "")).lstrip("-").isdigit()):
             print("Configure Telegram with bash setup.sh or run the jobs command for local results.")
             return 1
         report = await engine.run()
@@ -103,13 +123,18 @@ def main():
     parser=argparse.ArgumentParser(description='JOB RADAR Python — no paid APIs')
     sub=parser.add_subparsers(dest='command',required=True)
     jobs = sub.add_parser("jobs", help="Find jobs and save a local shortlist without paid services")
-    jobs.add_argument("--telegram", action="store_true", help="Also send new, qualifying matches to Telegram")
+    delivery = jobs.add_mutually_exclusive_group()
+    delivery.add_argument("--telegram", action="store_true", help="Send via Telegram in legacy mode")
+    delivery.add_argument("--email", action="store_true", help="Send new, qualifying matches by Gmail")
     scan=sub.add_parser('scan');scan.add_argument('--dry-run',action='store_true',help='no Telegram; uses separate preview database');scan.add_argument('--no-ai',action='store_true')
-    sub.add_parser('doctor');sub.add_parser('telegram-test');sub.add_parser('status');sub.add_parser('export')
+    sub.add_parser('doctor');sub.add_parser('telegram-test');sub.add_parser('email-test');sub.add_parser('status');sub.add_parser('export')
     a=sub.add_parser('mark');a.add_argument('key');a.add_argument('status',choices=['saved','applied','replied','interview','rejected','offer','skipped']);a.add_argument('--notes',default='')
     args=parser.parse_args();(ROOT/'data').mkdir(exist_ok=True);(ROOT/'logs').mkdir(exist_ok=True)
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s',handlers=[logging.StreamHandler(),RotatingFileHandler(ROOT/'logs/radar.log',maxBytes=5_000_000,backupCount=3,encoding='utf-8')]);logging.getLogger('httpx').setLevel(logging.WARNING)
-    cfg,profile,token=settings()
+    try:
+        cfg,profile,token=settings()
+    except (ValueError, OSError) as exc:
+        print('Configuration error: ' + str(exc));return 1
     if args.command=='doctor':return asyncio.run(doctor(cfg,profile,token))
     store=Store(ROOT/'data'/('radar-preview.sqlite3' if args.command=='scan' and args.dry_run else 'radar.sqlite3'))
     if args.command=='status':

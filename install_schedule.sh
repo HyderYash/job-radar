@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$PWD"
-[ -x .venv/bin/python ] && [ -f .env ] || { echo 'Run setup.sh first'; exit 1; }
+[ -x .venv/bin/python ] && { [ -f .env ] || [ -f .env.email ]; } || { echo 'Configure Python and a notification channel first'; exit 1; }
 mkdir -p "$HOME/Library/LaunchAgents" logs data
 PLIST="$HOME/Library/LaunchAgents/com.local.jobradar.plist"
 .venv/bin/python - "$ROOT" "$PLIST" <<'PY'
