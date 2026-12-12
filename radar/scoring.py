@@ -1,5 +1,6 @@
 import re
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from .pay import salary_status, is_intern
 
 SKILLS={
@@ -119,7 +120,33 @@ def score_job(l, target=1800000, *, profile=None, rates=None):
         return 'review_source'
     return 'ok'
 
+def funding_article_date(url):
+    """A dated article URL is a fallback age signal, not a verified funding date."""
+    try:
+        path = urlsplit(url).path
+        match = re.search(r"/(20\d{2})/(\d{1,2})/(\d{1,2})(?:/|$)", path)
+        if match:
+            return datetime(*map(int, match.groups()), tzinfo=timezone.utc).isoformat()
+    except ValueError:
+        pass
+    return ""
+
+
+def funding_index_page(url):
+    try:
+        path = urlsplit(url).path.strip("/").lower()
+    except ValueError:
+        return True
+    return not path or bool(re.search(
+        r"(?:^|/)(?:tag|tags|category|categories|topic|topics|archive|archives|search|author|authors)(?:/|$)",
+        path))
+
+
 def score_funding(l):
+    # A category or tag page is not an individual funding announcement.
+    if l.origin == "search" and funding_index_page(l.url):
+        l.score = 0
+        return "unrelated"
     t=l.title+' '+l.description;l.flags=scam_flags(t);l.score=0
     if l.flags:return 'scam_or_closed'
     if not has('ai|artificial intelligence|llm|agentic|automation|developer tools|saas|machine learning|generative',t):return 'unrelated'
@@ -130,9 +157,15 @@ def score_funding(l):
     elif has('launch|launched|launches|mvp|founding engineer|first engineer|stealth|launch hn',t):l.funding_status='product or hiring signal; funding unknown';base=25
     else:return 'unrelated'
     age=age_days(l.posted)
-    if age is not None and age>120:return 'stale'
+    url_age=age_days(funding_article_date(l.url))
+    # An old article must not become fresh merely because it was re-indexed.
+    ages=[value for value in (age, url_age) if value is not None]
+    age=max(ages) if ages else None
+    if age is not None and (age>120 or age < -1):return 'stale'
+    if l.origin == 'search' and age is None:return 'undated_funding'
     l.score=base+(12 if has('pre.seed|seed round|seed funding|accelerator',t) else 0)+(10 if has('hiring|founding engineer|engineering team|first engineer',t) else 0)+(10 if has('india|remote|worldwide',t) else 0)+(8 if age is not None and 0<=age<=90 else 0)
-    # News publication date isn't necessarily the funding close date. Unknown dates remain visible.
+    # News publication date is not necessarily the funding close date.
+    # Search snippets without any age evidence are not eligible for alerts.
     if age is None:l.score=min(60,l.score)
-    l.reasons=[l.funding_status,'No vacancy or future funding guaranteed','Announcement date unknown' if age is None else f'Search result date: {l.posted[:10]}']
+    l.reasons=[l.funding_status,'No vacancy or future funding guaranteed','Announcement date unknown' if age is None else (f'Search result date: {l.posted[:10]}' if l.posted else 'Article URL date used for freshness; publication date unverified')]
     return 'ok'
