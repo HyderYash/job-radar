@@ -124,3 +124,26 @@ The offline suite uses generated fixtures and mock HTTP responses to exercise so
 ### 1.1 release notes
 
 36 offline tests pass (21 retained, 15 new). New tests exercise RSS/Atom, unsafe XML rejection, source-family balancing, Workable/SmartRecruiters, HN/GitHub, fallback search, cursor handling, watchlist limits, funding roundup filtering and application status suppression. The expanded integration test uses simulated HTTP responses. Existing database schema is compatible. No true independent funding/company verification or universal original-page crawling is claimed.
+
+
+## V3 preview: interview action queue
+
+After an existing discovery scan, run:
+
+```bash
+.venv/bin/python interview_queue.py
+open data/interview-queue.html
+```
+
+This optional local report reads the production SQLite database in read-only mode and
+re-screens recent job records with the private profile. Separate lanes cover advertised
+pay that meets the target, direct-source roles needing compensation confirmation, and
+forum hiring posts needing verification. It never treats unknown pay as meeting the
+target. It highlights exact candidate-provided project statements that share skills
+with a listing, prioritizes fit and recent dates, and suppresses already-handled jobs.
+The report shows current application states and applied records older than five days
+for manual follow-up review. It does not infer conversion rates from current states,
+verify vacancy liveness, contact employers, send messages, or submit applications.
+Cached observations are not proof a job is open. Review the original posting first.
+Use the existing mark command to record actual outcomes. Personal output stays in data/.
+No changes to scheduling, the production scan, or notification formats are required.
