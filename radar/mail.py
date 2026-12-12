@@ -5,6 +5,8 @@ import re
 import smtplib
 import ssl
 from dataclasses import dataclass, field
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from email.message import EmailMessage
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -91,7 +93,7 @@ def error_label(exc):
     return type(exc).__name__ + (f" (SMTP {code})" if isinstance(code, int) else "")
 
 
-def digest(leads):
+def digest(leads, summary=None):
     jobs = [lead for lead in leads if lead.kind == "job"]
     funding = [lead for lead in leads if lead.kind == "funding"]
     subject = f"JOB RADAR | {len(jobs)} new jobs"
@@ -100,6 +102,41 @@ def digest(leads):
     lines = ["New opportunities from your hourly scan.",
              "Advertised information is not independently verified. Confirm vacancy, eligibility and pay before applying.",
              ""]
+    if summary is not None:
+        started = datetime.fromtimestamp(summary["started"], ZoneInfo("Asia/Kolkata"))
+        now = datetime.now(ZoneInfo("Asia/Kolkata"))
+        subject = f"{subject} | {started.strftime('%d %b %I:%M %p')} IST"
+        if summary["raw_records"] == 0:
+            subject = "JOB RADAR | No records collected | " + started.strftime("%d %b %I:%M %p") + " IST"
+            lines[0] = "Scan finished, but no records were collected. Check source health; this does not prove there are no jobs."
+        elif not jobs:
+            lines[0] = "Scan finished. No new qualifying job alerts in this cycle."
+        lines.extend([
+            "HOURLY SCAN STATUS",
+            f"Started: {started.strftime('%d %b %Y, %I:%M:%S %p')} IST",
+            f"Research finished: {now.strftime('%d %b %Y, %I:%M:%S %p')} IST",
+            f"Records scanned (including cached records): {summary['raw_records']}",
+            f"Qualified new job candidates: {summary['qualified_jobs']}",
+            f"New job alerts in this email: {len(jobs)}",
+            f"Needs review: {summary['review_count']}",
+            f"Already alerted: {summary['already_alerted']}",
+            f"Employer boards checked: {summary['boards_checked']}",
+            f"Startup candidates: {summary['qualified_startups']}",
+            f"Research runtime: {summary['runtime_seconds']}s",
+            "Paid API calls: 0",
+            "",
+        ])
+        warnings = summary.get("warnings", [])
+        if warnings:
+            lines.append(f"Research warnings ({len(warnings)}):")
+            # The engine redacts the Telegram token; do not include raw provider
+            # exception text in email (it may contain URLs or credentials).
+            lines.append("Some sources or research steps reported problems. See local logs for details.")
+            lines.append("")
+        else:
+            lines.extend(["No research warnings recorded.", ""])
+        if not leads:
+            lines.extend(["No new opportunities selected for delivery.", ""])
     for title, group in (("JOBS", jobs), ("STARTUP SIGNALS — not confirmed vacancies", funding)):
         if not group:
             continue

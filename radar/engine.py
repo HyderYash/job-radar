@@ -314,9 +314,19 @@ class Engine:
         sent=0
         email = self.cfg.get('_email')
         email_ok = None
-        if not self.dry and email is not None and picks:
+        if not self.dry and email is not None:
             try:
-                subject, body = digest(picks)
+                subject, body = digest(picks, summary={
+                    "started": self.wall,
+                    "raw_records": len(self.raw),
+                    "qualified_jobs": len(jobs),
+                    "qualified_startups": len(funds),
+                    "review_count": len(self.review),
+                    "already_alerted": self.reject.get("already_alerted", 0),
+                    "boards_checked": self.stats.get("boards checked", 0),
+                    "runtime_seconds": round(time.monotonic()-self.started,1),
+                    "warnings": list(self.errors),
+                })
                 await asyncio.to_thread(send_mail, email, subject, body)
                 email_ok = True
             except Exception as exc:
@@ -337,7 +347,7 @@ class Engine:
         message='JOB RADAR PYTHON • Research report\n'+f'Scanned {report["raw_records"]} | Jobs {len(jobs)} | Startup signals {len(funds)} | Alerts {sent}\n'+f'Boards: {report["watchlist"]} | Paid API calls: 0 | Runtime: {report["runtime_seconds"]}s\n'+ '\n'.join(f'{k}: {v}' for k,v in self.stats.items())+'\nRejected: '+', '.join(f'{k} {v}' for k,v in self.reject.items())
         if self.errors:message+='\nWarnings:\n'+'\n'.join(self.errors[:8])
         if email is not None:
-            # One digest for new opportunities; empty scans remain local.
+            # One status digest per completed live scan, even without new opportunities.
             report["notification_channel"] = "email"
             report["report_delivered"] = email_ok
         else:
